@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="hokm_obsidian_green">#071D16</color>
+    <color name="hokm_emerald_velvet">#0D3B2B</color>
+    <color name="hokm_gold">#D4AF37</color>
+    <color name="hokm_ivory">#FCF9F0</color>
+    <color name="black">#FF000000</color>
+    <color name="white">#FFFFFFFF</color>
+</resources>

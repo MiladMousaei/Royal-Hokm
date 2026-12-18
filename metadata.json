@@ -1,0 +1,6 @@
+{
+  "name": "HOKM ROYALE",
+  "description": "HOKM ROYALE تجربه‌ای حرفه‌ای از بازی محبوب حکم است که توسط MLD TECH با گرافیک باکیفیت، هوش مصنوعی پیشرفته و رقابت دونفره بلوتوثی طراحی شده است.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

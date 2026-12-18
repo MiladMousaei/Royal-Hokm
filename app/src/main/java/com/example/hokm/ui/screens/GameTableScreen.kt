@@ -1,0 +1,1024 @@
+package com.example.hokm.ui.screens
+
+import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.WorkspacePremium
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
+import com.example.hokm.engine.Card
+import com.example.hokm.engine.GameMode
+import com.example.hokm.engine.GamePhase
+import com.example.hokm.engine.GameState
+import com.example.hokm.engine.PlayedCard
+import com.example.hokm.engine.PlayerSeat
+import com.example.hokm.engine.RuleEngine
+import com.example.hokm.engine.Suit
+import com.example.hokm.engine.toPersianDigits
+import com.example.hokm.ui.AnimationController
+import com.example.hokm.ui.HokmUiState
+import com.example.hokm.ui.components.AvatarBadge
+import com.example.hokm.ui.components.HandCompleteOverlay
+import com.example.hokm.ui.components.HokmSelectionOverlay
+import com.example.hokm.ui.components.HokmTableBackground
+import com.example.hokm.ui.components.MatchCompleteOverlay
+import com.example.hokm.ui.components.PlayingCardBack
+import com.example.hokm.ui.components.PlayingCardView
+import com.example.hokm.ui.components.SuitVectorIcon
+import com.example.hokm.ui.components.displayColor
+import com.example.ui.theme.DeepEmerald
+import com.example.ui.theme.EmeraldGlass
+import com.example.ui.theme.EmeraldSurface
+import com.example.ui.theme.GoldDeep
+import com.example.ui.theme.GoldHighlight
+import com.example.ui.theme.IvoryText
+import com.example.ui.theme.IvoryTextMuted
+import com.example.ui.theme.ObsidianGreen
+import com.example.ui.theme.RoyalGold
+import com.example.ui.theme.SuccessEmerald
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Composable
+fun GameTableScreen(
+    uiState: HokmUiState,
+    soundEnabled: Boolean,
+    singleTapPlay: Boolean,
+    playerCustomAvatarPath: String?,
+    animController: AnimationController,
+    onCardTap: (Card) -> Unit,
+    onCardSwipeUp: (Card) -> Unit,
+    onSelectHokm: (Suit) -> Unit,
+    onToggleMute: () -> Unit,
+    onOpenPauseMenu: () -> Unit,
+    onOpenLastTrick: () -> Unit,
+    onStartNextHand: () -> Unit,
+    onPlayAgain: () -> Unit,
+    onBackToMenu: () -> Unit,
+    onRetryReconnect: () -> Unit = {}
+) {
+    val state = uiState.gameState ?: return
+
+    // Active displayed human perspective (Bluetooth Guest sees self at bottom; Host & Single Player see SOUTH)
+    val viewerSeat = if (uiState.isBluetoothMatch) uiState.btMySeat else PlayerSeat.SOUTH
+    val bottomHand = state.hands[viewerSeat].orEmpty()
+    val partnerSeat = viewerSeat.partnerSeat()
+    val rightSeat = viewerSeat.nextSeat()
+    val leftSeat = partnerSeat.nextSeat()
+    fun seatCardCount(seat: PlayerSeat): Int {
+        return uiState.btHandCountsOverride?.get(seat) ?: state.hands[seat]?.size ?: 0
+    }
+
+    fun customPathFor(seat: PlayerSeat): String? = if (seat == viewerSeat) playerCustomAvatarPath else null
+    fun remoteBitmapFor(seat: PlayerSeat): Bitmap? = if (seat != viewerSeat) uiState.btRemoteAvatarBitmaps[seat] else null
+
+    val isMyTurn = if (uiState.isBluetoothMatch) {
+        state.currentTurn == viewerSeat
+    } else {
+        state.isHumanTurn()
+    }
+    val isHumanPlaying = state.phase == GamePhase.PLAYING && isMyTurn && !uiState.isActionLocked && !uiState.btPausedByDisconnect
+    val legalMoves = if (isHumanPlaying) RuleEngine.legalMoves(bottomHand, state.ledSuit) else bottomHand
+
+    HokmTableBackground(showInnerOval = true) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            val tableW = maxWidth
+            val tableH = maxHeight
+            val isNarrow = tableW < 380.dp
+
+            // --- TOP HUD BAR ---
+            GameTopHud(
+                state = state,
+                soundEnabled = soundEnabled,
+                hasLastTrick = state.lastCompletedTrick != null,
+                onToggleMute = onToggleMute,
+                onOpenLastTrick = onOpenLastTrick,
+                onOpenPauseMenu = onOpenPauseMenu,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+            )
+
+            // --- NORTH / PARTNER SEAT ---
+            NorthSeatArea(
+                state = state,
+                seat = partnerSeat,
+                cardCount = seatCardCount(partnerSeat),
+                isOnline = partnerSeat in uiState.btOnlineSeats,
+                overrideBitmap = remoteBitmapFor(partnerSeat),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (isNarrow) 70.dp else 78.dp)
+            )
+
+            // --- RIGHT SEAT (Next in counter-clockwise turn) ---
+            SideSeatArea(
+                state = state,
+                seat = rightSeat,
+                cardCount = seatCardCount(rightSeat),
+                isRightSide = true,
+                isOnline = rightSeat in uiState.btOnlineSeats,
+                overrideBitmap = remoteBitmapFor(rightSeat),
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 6.dp, bottom = 74.dp)
+            )
+
+            // --- LEFT SEAT ---
+            SideSeatArea(
+                state = state,
+                seat = leftSeat,
+                cardCount = seatCardCount(leftSeat),
+                isRightSide = false,
+                isOnline = leftSeat in uiState.btOnlineSeats,
+                overrideBitmap = remoteBitmapFor(leftSeat),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp, bottom = 74.dp)
+            )
+
+            // --- CENTER TRICK ARENA ---
+            CenterTrickArena(
+                state = state,
+                viewerSeat = viewerSeat,
+                trickWinnerFlashSeat = uiState.trickWinnerFlashSeat,
+                isSweepingTrick = uiState.isSweepingTrick,
+                animController = animController,
+                cardWidth = (tableW * 0.195f).coerceIn(60.dp, 86.dp),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 72.dp)
+            )
+
+            // --- DEALING DECK ANIMATION ---
+            if (state.phase == GamePhase.DEALING_INITIAL || state.phase == GamePhase.DEALING_REMAINING) {
+                DealingDeckOverlay(
+                    isRemaining = state.phase == GamePhase.DEALING_REMAINING,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(bottom = 72.dp)
+                )
+            }
+
+            // --- HOKM SELECTION OVERLAY (HUMAN HAKEM) ---
+            AnimatedVisibility(
+                visible = state.phase == GamePhase.CHOOSING_HOKM && isMyTurn && !uiState.btPausedByDisconnect,
+                enter = fadeIn(tween(220)) + scaleIn(initialScale = 0.9f),
+                exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.92f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 66.dp)
+            ) {
+                HokmSelectionOverlay(
+                    handFive = bottomHand,
+                    hakemName = state.seatName(state.hakemSeat),
+                    onSelectSuit = onSelectHokm
+                )
+            }
+
+            // --- STATUS PILL ABOVE PLAYER HAND ---
+            if (state.statusMessage.isNotEmpty() && state.phase != GamePhase.CHOOSING_HOKM) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = EmeraldGlass,
+                    border = BorderStroke(0.8.dp, RoyalGold.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = (tableH * 0.255f).coerceIn(176.dp, 224.dp))
+                ) {
+                    Text(
+                        text = uiState.transientToast ?: state.statusMessage,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (uiState.transientToast != null) Color(0xFFFFD166) else IvoryText,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // --- SOUTH / HUMAN SEAT BADGE + INTERACTIVE HAND FAN ---
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Active human info chip
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(bottom = 4.dp)
+                ) {
+                    AvatarBadge(
+                        avatarId = state.seatProfiles[viewerSeat]?.avatarId ?: 0,
+                        size = 34.dp,
+                        isActiveTurn = state.currentTurn == viewerSeat && state.phase == GamePhase.PLAYING,
+                        isHakem = state.hakemSeat == viewerSeat,
+                        customAvatarPath = customPathFor(viewerSeat)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = EmeraldGlass,
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (state.currentTurn == viewerSeat) RoyalGold else RoyalGold.copy(alpha = 0.25f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = state.seatName(viewerSeat),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (state.currentTurn == viewerSeat) GoldHighlight else IvoryText
+                            )
+                            if (state.hakemSeat == viewerSeat) {
+                                Text(
+                                    text = "• حاکم",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RoyalGold
+                                )
+                            }
+                            if (isHumanPlaying && !singleTapPlay && uiState.selectedCard != null) {
+                                Text(
+                                    text = "• دوباره لمس کنید",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SuccessEmerald
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Fanned Interactive Playing Card Hand
+                HumanHandFan(
+                    cards = bottomHand,
+                    hokmSuit = state.hokmSuit,
+                    legalMoves = legalMoves,
+                    isInteractive = isHumanPlaying,
+                    selectedCard = uiState.selectedCard,
+                    availableWidth = tableW - 12.dp,
+                    onCardTap = onCardTap,
+                    onCardSwipeUp = onCardSwipeUp
+                )
+            }
+
+            // --- HOKM SELECTED CELEBRATION BANNER ---
+            AnimatedVisibility(
+                visible = uiState.hokmBannerSuit != null,
+                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.7f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)),
+                exit = fadeOut(tween(260)) + scaleOut(targetScale = 1.15f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 80.dp)
+                    .zIndex(20f)
+            ) {
+                uiState.hokmBannerSuit?.let { suit ->
+                    Surface(
+                        shape = RoundedCornerShape(28.dp),
+                        color = ObsidianGreen.copy(alpha = 0.94f),
+                        border = BorderStroke(2.dp, GoldHighlight),
+                        shadowElevation = 24.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SuitVectorIcon(
+                                suit = suit,
+                                color = suit.displayColor(onDarkBackground = true),
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = "حکم: ${suit.persianName}",
+                                style = MaterialTheme.typography.displayMedium,
+                                color = GoldHighlight
+                            )
+                        }
+                    }
+                }
+            }
+
+            // --- HAND COMPLETE OVERLAY ---
+            if (state.phase == GamePhase.HAND_COMPLETE && state.lastHandResult != null) {
+                HandCompleteOverlay(
+                    result = state.lastHandResult,
+                    scoreTeamA = state.scoreTeamA,
+                    scoreTeamB = state.scoreTeamB,
+                    targetPoints = state.targetMatchPoints,
+                    nextHakemName = state.seatName(state.hakemSeat),
+                    onContinue = onStartNextHand
+                )
+            }
+
+            // --- MATCH COMPLETE OVERLAY ---
+            if (state.phase == GamePhase.MATCH_COMPLETE && uiState.matchSummary != null) {
+                MatchCompleteOverlay(
+                    summary = uiState.matchSummary,
+                    onPlayAgain = onPlayAgain,
+                    onBackToMenu = onBackToMenu
+                )
+            }
+
+            // --- BLUETOOTH DISCONNECT / RECONNECT PAUSE OVERLAY ---
+            if (uiState.btPausedByDisconnect) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xD804100C))
+                        .zIndex(40f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = EmeraldSurface,
+                        border = BorderStroke(1.6.dp, RoyalGold),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text("ارتباط بلوتوث قطع شد", style = MaterialTheme.typography.headlineMedium, color = GoldHighlight)
+                            Text(
+                                text = uiState.btDisconnectMessage
+                                    ?: "وضعیت فعلی بازی ذخیره و متوقف شده است. برای ادامه از همین مرحله دوباره متصل شوید.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = IvoryTextMuted
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                androidx.compose.material3.Button(
+                                    onClick = onRetryReconnect,
+                                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                                        containerColor = RoyalGold,
+                                        contentColor = ObsidianGreen
+                                    ),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.height(48.dp).testTag("game_bt_reconnect_button")
+                                ) {
+                                    Text("اتصال مجدد", style = MaterialTheme.typography.labelLarge)
+                                }
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = onBackToMenu,
+                                    border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.height(48.dp).testTag("game_bt_exit_button")
+                                ) {
+                                    Text("خروج به منو", color = IvoryText, style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameTopHud(
+    state: GameState,
+    soundEnabled: Boolean,
+    hasLastTrick: Boolean,
+    onToggleMute: () -> Unit,
+    onOpenLastTrick: () -> Unit,
+    onOpenPauseMenu: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        color = EmeraldGlass,
+        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.38f)),
+        shadowElevation = 6.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Pause / Menu icon button (48dp touch target)
+            IconButton(
+                onClick = onOpenPauseMenu,
+                modifier = Modifier.testTag("game_pause_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Menu,
+                    contentDescription = "منوی بازی",
+                    tint = GoldHighlight,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            // Team Score & Live Tricks Pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                TeamScoreBlock(
+                    label = "ما",
+                    tricks = state.tricksTeamA,
+                    matchScore = state.scoreTeamA,
+                    accent = SuccessEmerald,
+                    modifier = Modifier.weight(1f)
+                )
+
+                // Center Hokm Suit Crest
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (state.hokmSuit != null) Color(0xFFFCF9F0) else DeepEmerald,
+                    border = BorderStroke(1.3.dp, RoyalGold),
+                    modifier = Modifier.width(60.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (state.hokmSuit != null) {
+                            SuitVectorIcon(
+                                suit = state.hokmSuit,
+                                color = state.hokmSuit.displayColor(onDarkBackground = false),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = state.hokmSuit.persianName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = state.hokmSuit.displayColor(onDarkBackground = false),
+                                fontWeight = FontWeight.Bold
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.WorkspacePremium,
+                                contentDescription = "در انتظار حکم",
+                                tint = RoyalGold,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "حکم",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GoldHighlight
+                            )
+                        }
+                    }
+                }
+
+                TeamScoreBlock(
+                    label = "حریف",
+                    tricks = state.tricksTeamB,
+                    matchScore = state.scoreTeamB,
+                    accent = Color(0xFFFF7B7B),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Right side quick action icons (Last Trick + Sound)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onOpenLastTrick,
+                    enabled = hasLastTrick,
+                    modifier = Modifier.testTag("game_last_trick_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = "مشاهده دست قبلی",
+                        tint = if (hasLastTrick) IvoryText else IvoryTextMuted.copy(alpha = 0.35f),
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onToggleMute,
+                    modifier = Modifier.testTag("game_mute_button")
+                ) {
+                    Icon(
+                        imageVector = if (soundEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        contentDescription = "تغییر وضعیت صدا",
+                        tint = if (soundEnabled) GoldHighlight else IvoryTextMuted,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeamScoreBlock(
+    label: String,
+    tricks: Int,
+    matchScore: Int,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "$label: ${matchScore.toPersianDigits()}",
+            style = MaterialTheme.typography.labelSmall,
+            color = IvoryTextMuted,
+            maxLines = 1
+        )
+        Text(
+            text = "${tricks.toPersianDigits()}/۷",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            color = accent,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun NorthSeatArea(
+    state: GameState,
+    seat: PlayerSeat,
+    cardCount: Int,
+    isOnline: Boolean = false,
+    overrideBitmap: Bitmap? = null,
+    modifier: Modifier = Modifier
+) {
+    val isTurn = state.currentTurn == seat && state.phase == GamePhase.PLAYING
+    val isHakem = state.hakemSeat == seat
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AvatarBadge(
+                avatarId = state.seatProfiles[seat]?.avatarId ?: 1,
+                size = 38.dp,
+                isActiveTurn = isTurn,
+                isHakem = isHakem,
+                overrideBitmap = overrideBitmap
+            )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = EmeraldGlass,
+                border = BorderStroke(
+                    width = if (isTurn) 1.4.dp else 0.8.dp,
+                    color = if (isTurn) GoldHighlight else RoyalGold.copy(alpha = 0.25f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (isOnline) {
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(SuccessEmerald))
+                    }
+                    Text(
+                        text = "${state.seatName(seat)} (${cardCount.toPersianDigits()})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isTurn) GoldHighlight else IvoryText
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        // Compact fanned card backs for partner
+        val visibleBacks = cardCount.coerceAtMost(9)
+        if (visibleBacks > 0) {
+            Box(
+                modifier = Modifier.width((visibleBacks * 11 + 26).dp),
+                contentAlignment = Alignment.Center
+            ) {
+                for (i in 0 until visibleBacks) {
+                    val mid = (visibleBacks - 1) / 2f
+                    val delta = i - mid
+                    PlayingCardBack(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .offset(x = (delta * 10f).dp, y = (abs(delta) * 0.9f).dp)
+                            .rotate(delta * 2.5f),
+                        elevation = 2.dp
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SideSeatArea(
+    state: GameState,
+    seat: PlayerSeat,
+    cardCount: Int,
+    isRightSide: Boolean,
+    isOnline: Boolean = false,
+    overrideBitmap: Bitmap? = null,
+    modifier: Modifier = Modifier
+) {
+    val isTurn = state.currentTurn == seat && state.phase == GamePhase.PLAYING
+    val isHakem = state.hakemSeat == seat
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        AvatarBadge(
+            avatarId = state.seatProfiles[seat]?.avatarId ?: 2,
+            size = 38.dp,
+            isActiveTurn = isTurn,
+            isHakem = isHakem,
+            overrideBitmap = overrideBitmap
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = EmeraldGlass,
+            border = BorderStroke(
+                width = if (isTurn) 1.3.dp else 0.7.dp,
+                color = if (isTurn) GoldHighlight else RoyalGold.copy(alpha = 0.25f)
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (isOnline) {
+                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(SuccessEmerald))
+                }
+                Text(
+                    text = state.seatName(seat),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isTurn) GoldHighlight else IvoryText,
+                    maxLines = 1
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        // Stacked vertical mini card back showing remaining card count badge
+        val stackCount = cardCount.coerceIn(0, 6)
+        if (stackCount > 0) {
+            Box(contentAlignment = Alignment.Center) {
+                for (i in 0 until stackCount) {
+                    PlayingCardBack(
+                        modifier = Modifier
+                            .width(26.dp)
+                            .offset(y = (i * 2.5f).dp)
+                            .rotate(if (isRightSide) -8f else 8f),
+                        elevation = 2.dp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .offset(y = (stackCount * 1.2f).dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(ObsidianGreen.copy(alpha = 0.9f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = cardCount.toPersianDigits(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GoldHighlight,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CenterTrickArena(
+    state: GameState,
+    viewerSeat: PlayerSeat,
+    trickWinnerFlashSeat: PlayerSeat?,
+    isSweepingTrick: Boolean,
+    animController: AnimationController,
+    cardWidth: Dp,
+    modifier: Modifier = Modifier
+) {
+    val arenaSize = cardWidth * 3.1f
+    val partner = viewerSeat.partnerSeat()
+    val rightSeat = viewerSeat.nextSeat()
+    val leftSeat = partner.nextSeat()
+
+    val sweepTargetOffset: Pair<Dp, Dp> = when (trickWinnerFlashSeat) {
+        viewerSeat -> 0.dp to 190.dp
+        partner -> 0.dp to (-190).dp
+        rightSeat -> 170.dp to 0.dp
+        leftSeat -> (-170).dp to 0.dp
+        else -> 0.dp to 0.dp
+    }
+
+    val sweepX by animateDpAsState(
+        targetValue = if (isSweepingTrick) sweepTargetOffset.first else 0.dp,
+        animationSpec = tween(animController.trickSweepMs.toInt()),
+        label = "sweep_x"
+    )
+    val sweepY by animateDpAsState(
+        targetValue = if (isSweepingTrick) sweepTargetOffset.second else 0.dp,
+        animationSpec = tween(animController.trickSweepMs.toInt()),
+        label = "sweep_y"
+    )
+    val sweepAlpha by animateFloatAsState(
+        targetValue = if (isSweepingTrick) 0f else 1f,
+        animationSpec = tween(animController.trickSweepMs.toInt()),
+        label = "sweep_alpha"
+    )
+
+    // Keep trick diamond layout strictly LTR so West is left and East is right
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(
+            modifier = modifier
+                .size(arenaSize)
+                .offset(x = sweepX, y = sweepY)
+                .alpha(sweepAlpha),
+            contentAlignment = Alignment.Center
+        ) {
+            state.currentTrick.forEachIndexed { index, played ->
+                key(played.card.id, played.seat) {
+                    val targetOffset: Pair<Dp, Dp> = when (played.seat) {
+                        viewerSeat -> 0.dp to (cardWidth * 0.56f)
+                        partner -> 0.dp to (-cardWidth * 0.56f)
+                        rightSeat -> (cardWidth * 0.70f) to 0.dp
+                        else -> (-cardWidth * 0.70f) to 0.dp
+                    }
+                    val startOffset: Pair<Dp, Dp> = when (played.seat) {
+                        viewerSeat -> 0.dp to 180.dp
+                        partner -> 0.dp to (-180).dp
+                        rightSeat -> 180.dp to 0.dp
+                        else -> (-180).dp to 0.dp
+                    }
+
+                    val progress = remember { Animatable(0f) }
+                    LaunchedEffect(Unit) {
+                        progress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(
+                                dampingRatio = 0.76f,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
+
+                    val currentX = startOffset.first + (targetOffset.first - startOffset.first) * progress.value
+                    val currentY = startOffset.second + (targetOffset.second - startOffset.second) * progress.value
+                    val isWinnerCard = trickWinnerFlashSeat == played.seat
+                    val cardScale by animateFloatAsState(
+                        targetValue = if (isWinnerCard) 1.12f else 1f,
+                        animationSpec = spring(dampingRatio = 0.6f),
+                        label = "winner_scale"
+                    )
+                    val rot = animController.restingRotation(played.seat, played.card.id.hashCode())
+
+                    PlayingCardView(
+                        card = played.card,
+                        isHokm = played.card.suit == state.hokmSuit,
+                        isWinningGlow = isWinnerCard,
+                        elevation = if (isWinnerCard) 14.dp else 8.dp,
+                        modifier = Modifier
+                            .zIndex(if (isWinnerCard) 10f else index.toFloat())
+                            .width(cardWidth)
+                            .offset(x = currentX, y = currentY)
+                            .scale(cardScale * (0.78f + 0.22f * progress.value))
+                            .rotate(rot)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DealingDeckOverlay(
+    isRemaining: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            PlayingCardBack(
+                modifier = Modifier
+                    .width(68.dp)
+                    .offset(x = (-3).dp, y = (-3).dp)
+                    .rotate(-4f),
+                elevation = 8.dp
+            )
+            PlayingCardBack(
+                modifier = Modifier
+                    .width(68.dp)
+                    .rotate(3f),
+                elevation = 12.dp
+            )
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = ObsidianGreen.copy(alpha = 0.85f),
+            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.6f))
+        ) {
+            Text(
+                text = if (isRemaining) "پخش ۸ کارت باقی‌مانده..." else "پخش ۵ کارت اولیه...",
+                style = MaterialTheme.typography.labelMedium,
+                color = GoldHighlight,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Interactive arched playing card hand fan with smart dynamic spacing so
+ * all 13 cards stay sharp, distinguishable, and comfortably tappable on any phone width.
+ */
+@Composable
+private fun HumanHandFan(
+    cards: List<Card>,
+    hokmSuit: Suit?,
+    legalMoves: List<Card>,
+    isInteractive: Boolean,
+    selectedCard: Card?,
+    availableWidth: Dp,
+    onCardTap: (Card) -> Unit,
+    onCardSwipeUp: (Card) -> Unit
+) {
+    if (cards.isEmpty()) {
+        Spacer(modifier = Modifier.height(110.dp))
+        return
+    }
+
+    val density = LocalDensity.current
+    val count = cards.size
+    val cardWidth = when {
+        availableWidth < 350.dp -> 64.dp
+        availableWidth < 430.dp -> 72.dp
+        else -> 80.dp
+    }
+    val maxSpan = (availableWidth - cardWidth - 10.dp).coerceAtLeast(10.dp)
+    val step = if (count <= 1) 0.dp else (maxSpan / (count - 1)).coerceAtMost(46.dp)
+    val fanWidth = cardWidth + step * (count - 1)
+    val fanHeight = (cardWidth.value / 0.705f + 44f).dp
+
+    // Arrange hand LTR cleanly with grouped suits
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(fanHeight),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Box(modifier = Modifier.width(fanWidth).height(fanHeight)) {
+                cards.forEachIndexed { index, card ->
+                    key(card.id) {
+                        val isLegal = !isInteractive || card in legalMoves
+                        val isSelected = selectedCard == card
+                        val mid = (count - 1) / 2f
+                        val delta = index - mid
+                        val archOffset = (abs(delta) * abs(delta) * 0.55f).dp
+                        val liftY by animateDpAsState(
+                            targetValue = when {
+                                isSelected -> (-26).dp
+                                isInteractive && isLegal -> (-4).dp
+                                else -> 4.dp
+                            },
+                            animationSpec = spring(
+                                dampingRatio = 0.72f,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "card_lift_${card.id}"
+                        )
+                        val rot = if (isSelected) 0f else (delta * if (count > 8) 1.5f else 2.4f)
+                        val scale by animateFloatAsState(
+                            targetValue = if (isSelected) 1.12f else 1f,
+                            animationSpec = spring(dampingRatio = 0.68f),
+                            label = "card_scale_${card.id}"
+                        )
+                        val startX = step * index
+                        val swipeThresholdPx = with(density) { 46.dp.toPx() }
+
+                        PlayingCardView(
+                            card = card,
+                            isHokm = card.suit == hokmSuit,
+                            isSelected = isSelected,
+                            isDimmed = isInteractive && !isLegal,
+                            elevation = if (isSelected) 14.dp else 5.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .offset(x = startX, y = archOffset + liftY)
+                                .zIndex(if (isSelected) 50f else index.toFloat())
+                                .width(cardWidth)
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    rotationZ = rot
+                                }
+                                .pointerInput(card, isInteractive, isLegal) {
+                                    if (!isInteractive || !isLegal) return@pointerInput
+                                    var totalDrag = 0f
+                                    detectVerticalDragGestures(
+                                        onDragStart = { totalDrag = 0f },
+                                        onVerticalDrag = { _, dragAmount ->
+                                            totalDrag += dragAmount
+                                        },
+                                        onDragEnd = {
+                                            if (totalDrag < -swipeThresholdPx) {
+                                                onCardSwipeUp(card)
+                                            }
+                                        }
+                                    )
+                                }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    enabled = isInteractive,
+                                    onClick = { onCardTap(card) }
+                                )
+                                .testTag("hand_card_${card.id}")
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
