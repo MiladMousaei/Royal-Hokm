@@ -1,15 +1,18 @@
 package com.example.hokm.audio
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager as AndroidAudioManager
 import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.os.Build
+import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.exp
@@ -17,13 +20,62 @@ import kotlin.math.sin
 import kotlin.random.Random
 
 /**
- * Fully offline procedural acoustic audio engine.
- * Synthesizes natural velvet card snaps, dealing swishes, golden Hokm chimes,
- * trick-win flourishes, and gentle Persian-scale ambient background music via AudioTrack.
+ * Offline acoustic audio engine for HOKM ROYALE.
+ * - Plays seamless looping royal Persian instrumental music ([R.raw.bg_music_persian_royal])
+ *   with single-instance MediaPlayer management and proper Android Audio Focus handling.
+ * - Synthesizes crisp natural velvet card snaps, dealing swishes, golden Hokm chimes,
+ *   trump cut flourishes, and Kot fanfares via AudioTrack.
  */
-class AudioManager {
+class AudioManager(
+    private val context: Context? = null
+) {
     private val sampleRate = 22050
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private val musicLock = Any()
+    private var mediaPlayer: MediaPlayer? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var hasAudioFocus: Boolean = false
+    private var pausedByTransientFocusLoss: Boolean = false
+    private var isReleased: Boolean = false
+
+    private val systemAudioManager: AndroidAudioManager? by lazy {
+        context?.getSystemService(Context.AUDIO_SERVICE) as? AndroidAudioManager
+    }
+
+    private val focusChangeListener = AndroidAudioManager.OnAudioFocusChangeListener { change ->
+        synchronized(musicLock) {
+            if (isReleased) return@synchronized
+            when (change) {
+                AndroidAudioManager.AUDIOFOCUS_GAIN -> {
+                    hasAudioFocus = true
+                    mediaPlayer?.setVolume(NORMAL_MUSIC_VOLUME, NORMAL_MUSIC_VOLUME)
+                    if (pausedByTransientFocusLoss && musicEnabled && appInForeground) {
+                        pausedByTransientFocusLoss = false
+                        runCatching {
+                            if (mediaPlayer?.isPlaying == false) mediaPlayer?.start()
+                        }
+                    }
+                }
+                AndroidAudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                    mediaPlayer?.setVolume(DUCKED_MUSIC_VOLUME, DUCKED_MUSIC_VOLUME)
+                }
+                AndroidAudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    pausedByTransientFocusLoss = mediaPlayer?.isPlaying == true
+                    runCatching {
+                        if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+                    }
+                }
+                AndroidAudioManager.AUDIOFOCUS_LOSS -> {
+                    hasAudioFocus = false
+                    pausedByTransientFocusLoss = false
+                    runCatching {
+                        if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+                    }
+                }
+            }
+        }
+    }
 
     @Volatile
     var soundEnabled: Boolean = true
@@ -35,13 +87,11 @@ class AudioManager {
     var musicEnabled: Boolean = true
         set(value) {
             field = value
-            if (!value) stopMusicLoop() else if (appInForeground) startMusicLoop()
+            if (!value) pauseOrStopMusic(releasePlayer = false) else if (appInForeground) startOrResumeMusic()
         }
 
     @Volatile
     private var appInForeground: Boolean = true
-
-    private var musicJob: Job? = null
 
     private val cardPlayBuffer by lazy { buildCardPlaceSound() }
     private val cardDealBuffer by lazy { buildCardDealSound() }
@@ -66,6 +116,16 @@ class AudioManager {
     }
     private val clickBuffer by lazy { buildTapSound() }
     private val emojiSelectBuffer by lazy { buildEmojiPopSound() }
+
+    /** Exposes whether the single music MediaPlayer instance is currently active/playing. */
+    fun isMusicPlaying(): Boolean = synchronized(musicLock) {
+        runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
+    }
+
+    /** Exposes whether a single music player instance is currently allocated (useful for lifecycle checks). */
+    internal fun hasActiveMusicPlayerInstance(): Boolean = synchronized(musicLock) {
+        mediaPlayer != null
+    }
 
     fun playCardPlace() = playPcmIfEnabled(cardPlayBuffer)
 
@@ -97,37 +157,131 @@ class AudioManager {
 
     fun onForeground() {
         appInForeground = true
-        if (musicEnabled) startMusicLoop()
+        if (musicEnabled) startOrResumeMusic()
     }
 
     fun onBackground() {
         appInForeground = false
-        stopMusicLoop()
+        pauseOrStopMusic(releasePlayer = false)
     }
 
-    private fun startMusicLoop() {
-        if (musicJob?.isActive == true) return
-        musicJob = scope.launch {
-            // Subtle calm ambient motif in D Hijaz / Isfahan mood
-            val notes = doubleArrayOf(
-                146.83, 220.0, 293.66, 233.08, 220.0,
-                196.0, 233.08, 293.66, 349.23, 293.66,
-                220.0, 185.0, 146.83, 220.0, 293.66, 220.0
+    private fun musicAudioAttributes(): AudioAttributes = AudioAttributes.Builder()
+        .setUsage(AudioAttributes.USAGE_GAME)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+        .build()
+
+    private fun requestMusicAudioFocus(): Boolean {
+        val am = systemAudioManager ?: return false
+        if (hasAudioFocus) return true
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AndroidAudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(musicAudioAttributes())
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(focusChangeListener)
+                .build()
+                .also { audioFocusRequest = it }
+            am.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(
+                focusChangeListener,
+                AndroidAudioManager.STREAM_MUSIC,
+                AndroidAudioManager.AUDIOFOCUS_GAIN
             )
-            var index = 0
-            while (isActive && musicEnabled && appInForeground) {
-                val freq = notes[index % notes.size]
-                val buffer = buildPluckAmbientNote(freq, 1.55, 0.036)
-                playPcmDirect(buffer)
-                index++
-                delay(1850L)
+        }
+        hasAudioFocus = result == AndroidAudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return hasAudioFocus
+    }
+
+    private fun abandonMusicAudioFocus() {
+        val am = systemAudioManager ?: return
+        if (!hasAudioFocus && audioFocusRequest == null) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(focusChangeListener)
+            }
+        }
+        hasAudioFocus = false
+    }
+
+    private fun startOrResumeMusic() {
+        val ctx = context?.applicationContext ?: return
+        synchronized(musicLock) {
+            if (isReleased || !musicEnabled || !appInForeground) return
+            if (!requestMusicAudioFocus()) return
+            pausedByTransientFocusLoss = false
+
+            val existing = mediaPlayer
+            if (existing != null) {
+                runCatching {
+                    existing.setVolume(NORMAL_MUSIC_VOLUME, NORMAL_MUSIC_VOLUME)
+                    if (!existing.isPlaying) existing.start()
+                }.onFailure {
+                    releasePlayerLocked()
+                }
+                if (mediaPlayer != null) return
+            }
+
+            // Create exactly one looping MediaPlayer instance backed by R.raw.bg_music_persian_royal
+            runCatching {
+                val player = MediaPlayer()
+                val afd = ctx.resources.openRawResourceFd(R.raw.bg_music_persian_royal)
+                afd.use {
+                    player.setDataSource(it.fileDescriptor, it.startOffset, it.length)
+                }
+                player.setAudioAttributes(musicAudioAttributes())
+                player.isLooping = true
+                player.setVolume(NORMAL_MUSIC_VOLUME, NORMAL_MUSIC_VOLUME)
+                player.setOnErrorListener { _, _, _ ->
+                    synchronized(musicLock) {
+                        releasePlayerLocked()
+                    }
+                    true
+                }
+                player.prepare()
+                mediaPlayer = player
+                if (musicEnabled && appInForeground && !isReleased) {
+                    player.start()
+                }
+            }.onFailure {
+                releasePlayerLocked()
             }
         }
     }
 
-    private fun stopMusicLoop() {
-        musicJob?.cancel()
-        musicJob = null
+    private fun pauseOrStopMusic(releasePlayer: Boolean) {
+        synchronized(musicLock) {
+            pausedByTransientFocusLoss = false
+            if (releasePlayer) {
+                releasePlayerLocked()
+                abandonMusicAudioFocus()
+            } else {
+                runCatching {
+                    if (mediaPlayer?.isPlaying == true) mediaPlayer?.pause()
+                }
+                abandonMusicAudioFocus()
+            }
+        }
+    }
+
+    private fun releasePlayerLocked() {
+        val player = mediaPlayer ?: return
+        mediaPlayer = null
+        runCatching {
+            if (player.isPlaying) player.stop()
+        }
+        runCatching {
+            player.reset()
+            player.release()
+        }
+    }
+
+    companion object {
+        const val NORMAL_MUSIC_VOLUME = 0.36f
+        const val DUCKED_MUSIC_VOLUME = 0.10f
     }
 
     private fun playPcmIfEnabled(samples: ShortArray) {
@@ -270,22 +424,6 @@ class AudioManager {
         return out
     }
 
-    private fun buildPluckAmbientNote(freq: Double, durationSec: Double, volume: Double): ShortArray {
-        val count = (sampleRate * durationSec).toInt()
-        val out = ShortArray(count)
-        for (i in 0 until count) {
-            val t = i.toDouble() / sampleRate
-            val attack = (t / 0.05).coerceAtMost(1.0)
-            val env = attack * exp(-t * 2.1)
-            val fundamental = sin(2.0 * PI * freq * t)
-            val overtone = 0.28 * sin(4.0 * PI * freq * t) * exp(-t * 4.5)
-            val fifth = 0.14 * sin(2.0 * PI * (freq * 1.5) * t) * exp(-t * 3.0)
-            val sample = (fundamental + overtone + fifth) * env * volume
-            out[i] = (sample.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
-        }
-        return out
-    }
-
     /**
      * Crisp metallic golden slash + deep felt impact thump for authentic trump cut («بُریدم!»).
      */
@@ -350,7 +488,12 @@ class AudioManager {
     }
 
     fun release() {
-        stopMusicLoop()
+        synchronized(musicLock) {
+            isReleased = true
+            pausedByTransientFocusLoss = false
+            releasePlayerLocked()
+            abandonMusicAudioFocus()
+        }
         scope.cancel()
     }
 }

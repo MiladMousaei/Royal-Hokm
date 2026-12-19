@@ -19,11 +19,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.MenuBook
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -109,8 +106,8 @@ fun SettingsScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(126.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .height(94.dp)
+                        .clip(RoundedCornerShape(14.dp))
                 ) {
                     HokmTableBackground(
                         showInnerOval = true,
@@ -125,28 +122,28 @@ fun SettingsScreen(
                                 overrideTheme = currentCardTheme,
                                 overrideBackTheme = currentCardBackTheme,
                                 modifier = Modifier
-                                    .width(56.dp)
+                                    .width(42.dp)
                                     .rotate(-10f)
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             PlayingCardView(
                                 card = Card(Suit.SPADES, Rank.ACE),
                                 isHokm = true,
                                 overrideTheme = currentCardTheme,
-                                modifier = Modifier.width(62.dp)
+                                modifier = Modifier.width(47.dp)
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             PlayingCardView(
                                 card = Card(Suit.HEARTS, Rank.QUEEN),
                                 overrideTheme = currentCardTheme,
                                 modifier = Modifier
-                                    .width(56.dp)
+                                    .width(42.dp)
                                     .rotate(10f)
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -279,7 +276,7 @@ fun SettingsScreen(
                 }
             }
 
-            // --- 12 EXCLUSIVE CARD BACK DESIGNS ---
+            // --- 8 EXCLUSIVE CARD BACK DESIGNS ---
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = EmeraldSurface.copy(alpha = 0.92f),
@@ -294,7 +291,7 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "طرح پشت کارت‌ها (۱۲ طرح)",
+                                text = "طرح پشت کارت‌ها (۸ طرح)",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = GoldHighlight
                             )
@@ -319,59 +316,10 @@ fun SettingsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "طرح‌های سلطنتی و اختصاصی",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = GoldHighlight.copy(alpha = 0.88f)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
                     CardBackGrid(
-                        items = CardBackTheme.entries.filter { it.categoryPersian == "سلطنتی و اختصاصی" },
+                        items = CardBackTheme.entries,
                         selectedTheme = currentCardBackTheme,
                         onSelect = onCardBackThemeChange
-                    )
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "طرح‌های تاریخ و هنر ایران",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = GoldHighlight.copy(alpha = 0.88f)
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    CardBackGrid(
-                        items = CardBackTheme.entries.filter { it.categoryPersian == "تاریخ و هنر ایران" },
-                        selectedTheme = currentCardBackTheme,
-                        onSelect = onCardBackThemeChange
-                    )
-                }
-            }
-
-            // Quick Access Links (Profile, Stats, Rules)
-            SettingsCard(title = "دسترسی سریع") {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    QuickNavButton(
-                        label = "پروفایل",
-                        icon = Icons.Rounded.Person,
-                        testTag = "settings_open_profile_button",
-                        onClick = onOpenProfile,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickNavButton(
-                        label = "آمار و رکورد",
-                        icon = Icons.Rounded.BarChart,
-                        testTag = "settings_open_stats_button",
-                        onClick = onOpenStats,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickNavButton(
-                        label = "قوانین حکم",
-                        icon = Icons.Rounded.MenuBook,
-                        testTag = "settings_open_rules_button",
-                        onClick = onOpenRules,
-                        modifier = Modifier.weight(1f)
                     )
                 }
             }
@@ -606,35 +554,6 @@ private fun CardBackGrid(
                     Spacer(modifier = Modifier.weight(1f))
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun QuickNavButton(
-    label: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    testTag: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier
-            .height(64.dp)
-            .testTag(testTag),
-        shape = RoundedCornerShape(14.dp),
-        color = DeepEmerald,
-        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.3f)),
-        onClick = onClick
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Icon(icon, contentDescription = null, tint = GoldHighlight, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall, color = IvoryText, maxLines = 1)
         }
     }
 }

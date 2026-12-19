@@ -472,33 +472,187 @@ fun PlayingCardBack(
         color = backTheme.baseColor,
         border = BorderStroke(1.2.dp, effectiveBorder)
     ) {
-        if (backTheme.isOfficialLogo) {
-            OfficialLogoCardBackContent(backTheme = backTheme)
-        } else {
-            val resId = cardBackDrawableRes(backTheme)
-            Box(modifier = Modifier.fillMaxSize()) {
-                Image(
-                    painter = painterResource(id = resId),
-                    contentDescription = "پشت کارت: ${backTheme.persianName}",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.02f
-                            scaleY = 1.02f
-                        }
+        when {
+            backTheme.isOfficialLogo -> OfficialLogoCardBackContent(backTheme = backTheme)
+            backTheme.isFramedArtwork -> FramedArtworkCardBackContent(backTheme = backTheme)
+            else -> {
+                val resId = cardBackDrawableRes(backTheme)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Image(
+                        painter = painterResource(id = resId),
+                        contentDescription = "پشت کارت: ${backTheme.persianName}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = 1.02f
+                                scaleY = 1.02f
+                            }
+                    )
+                    // Consistent subtle inner gold rim uniting all 8 card backs
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val inset = size.minDimension * 0.045f
+                        drawRoundRect(
+                            color = backTheme.borderColor.copy(alpha = 0.42f),
+                            topLeft = Offset(inset, inset),
+                            size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                            cornerRadius = CornerRadius(inset * 1.1f, inset * 1.1f),
+                            style = Stroke(width = (size.minDimension * 0.012f).coerceAtLeast(0.8f))
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Framed royal gold card backs for the 3 exact user-uploaded historical artworks:
+ * - [CardBackTheme.CYRUS_THE_GREAT] (`img_back_cyrus.jpg`, 1:1)
+ * - [CardBackTheme.PERSEPOLIS_PHOTO] (`img_back_persepolis_photo.jpg`, 1080:731)
+ * - [CardBackTheme.LION_AND_SUN] (`img_back_lion_sun.png`, 1:1 on seamless black velvet)
+ *
+ * Uses [ContentScale.Fit] inside its exact native aspect ratio so zero stretching,
+ * cropping, or distortion ever occurs to the original uploaded artwork.
+ */
+@Composable
+private fun FramedArtworkCardBackContent(backTheme: CardBackTheme) {
+    val bgBrush = when (backTheme) {
+        CardBackTheme.LION_AND_SUN -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF000000), Color(0xFF000000), Color(0xFF000000))
+        )
+        CardBackTheme.CYRUS_THE_GREAT -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF281D14), Color(0xFF1A120C), Color(0xFF0F0A07))
+        )
+        CardBackTheme.PERSEPOLIS_PHOTO -> Brush.verticalGradient(
+            colors = listOf(Color(0xFF0D2338), Color(0xFF132638), Color(0xFF24180F))
+        )
+        else -> Brush.verticalGradient(listOf(backTheme.baseColor, backTheme.baseColor))
+    }
+
+    val isLionSun = backTheme == CardBackTheme.LION_AND_SUN
+    val imageAspect = if (backTheme == CardBackTheme.PERSEPOLIS_PHOTO) 1080f / 731f else 1f
+    val imageWidthFraction = when (backTheme) {
+        CardBackTheme.LION_AND_SUN -> 0.90f
+        CardBackTheme.PERSEPOLIS_PHOTO -> 0.87f
+        else -> 0.84f
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(bgBrush),
+        contentAlignment = Alignment.Center
+    ) {
+        // Symmetrical double royal gold border + subtle filigree ornaments
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val gold = backTheme.borderColor
+            val goldBright = backTheme.innerAccent
+            val strokeW = (w * 0.013f).coerceAtLeast(0.75f)
+
+            val outerInset = w * 0.048f
+            val innerInset = w * 0.088f
+            drawRoundRect(
+                color = gold.copy(alpha = 0.86f),
+                topLeft = Offset(outerInset, outerInset),
+                size = Size(w - outerInset * 2f, h - outerInset * 2f),
+                cornerRadius = CornerRadius(w * 0.058f, w * 0.058f),
+                style = Stroke(width = strokeW * 1.2f)
+            )
+            drawRoundRect(
+                color = goldBright.copy(alpha = 0.44f),
+                topLeft = Offset(innerInset, innerInset),
+                size = Size(w - innerInset * 2f, h - innerInset * 2f),
+                cornerRadius = CornerRadius(w * 0.042f, w * 0.042f),
+                style = Stroke(width = strokeW * 0.72f)
+            )
+
+            // Corner gold studs
+            val r = w * 0.025f
+            val cornerPts = listOf(
+                Offset(innerInset + r * 1.3f, innerInset + r * 1.3f),
+                Offset(w - innerInset - r * 1.3f, innerInset + r * 1.3f),
+                Offset(innerInset + r * 1.3f, h - innerInset - r * 1.3f),
+                Offset(w - innerInset - r * 1.3f, h - innerInset - r * 1.3f)
+            )
+            cornerPts.forEach { pt ->
+                drawCircle(color = goldBright.copy(alpha = 0.8f), radius = r * 0.52f, center = pt)
+                drawCircle(
+                    color = gold.copy(alpha = 0.5f),
+                    radius = r,
+                    center = pt,
+                    style = Stroke(width = strokeW * 0.65f)
                 )
-                // Consistent subtle inner gold rim uniting all 12 card backs
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val inset = size.minDimension * 0.045f
-                    drawRoundRect(
-                        color = backTheme.borderColor.copy(alpha = 0.38f),
-                        topLeft = Offset(inset, inset),
-                        size = Size(size.width - inset * 2f, size.height - inset * 2f),
-                        cornerRadius = CornerRadius(inset * 1.1f, inset * 1.1f),
-                        style = Stroke(width = (size.minDimension * 0.012f).coerceAtLeast(0.8f))
+            }
+
+            // Symmetrical top & bottom divider lines framing the artwork
+            val topLineY = innerInset + h * 0.085f
+            val botLineY = h - innerInset - h * 0.085f
+            listOf(topLineY, botLineY).forEach { y ->
+                drawLine(
+                    color = gold.copy(alpha = 0.52f),
+                    start = Offset(innerInset + w * 0.08f, y),
+                    end = Offset(w / 2f - w * 0.055f, y),
+                    strokeWidth = strokeW * 0.75f
+                )
+                drawLine(
+                    color = gold.copy(alpha = 0.52f),
+                    start = Offset(w / 2f + w * 0.055f, y),
+                    end = Offset(w - innerInset - w * 0.08f, y),
+                    strokeWidth = strokeW * 0.75f
+                )
+                // Centered tiny gold diamond ornament
+                val dSize = w * 0.032f
+                rotate(degrees = 45f, pivot = Offset(w / 2f, y)) {
+                    drawRect(
+                        color = goldBright.copy(alpha = 0.9f),
+                        topLeft = Offset(w / 2f - dSize / 2f, y - dSize / 2f),
+                        size = Size(dSize, dSize)
                     )
                 }
+            }
+
+            // Extra subtle geometric frame accents in upper/lower velvet bands for landscape Persepolis
+            if (backTheme == CardBackTheme.PERSEPOLIS_PHOTO) {
+                listOf(topLineY + h * 0.07f, botLineY - h * 0.07f).forEach { y ->
+                    drawLine(
+                        color = goldBright.copy(alpha = 0.25f),
+                        start = Offset(innerInset + w * 0.14f, y),
+                        end = Offset(w - innerInset - w * 0.14f, y),
+                        strokeWidth = strokeW * 0.6f
+                    )
+                }
+            }
+        }
+
+        // Exact unmodified uploaded artwork in its native aspect ratio (zero stretch / zero crop)
+        if (isLionSun) {
+            // Seamless black background — golden emblem floats directly on black velvet
+            Image(
+                painter = painterResource(id = cardBackDrawableRes(backTheme)),
+                contentDescription = "پشت کارت: ${backTheme.persianName}",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth(imageWidthFraction)
+                    .aspectRatio(imageAspect)
+            )
+        } else {
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = backTheme.baseColor,
+                border = BorderStroke(1.dp, backTheme.innerAccent.copy(alpha = 0.85f)),
+                modifier = Modifier
+                    .fillMaxWidth(imageWidthFraction)
+                    .aspectRatio(imageAspect)
+            ) {
+                Image(
+                    painter = painterResource(id = cardBackDrawableRes(backTheme)),
+                    contentDescription = "پشت کارت: ${backTheme.persianName}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
         }
     }
@@ -625,15 +779,11 @@ private fun OfficialLogoCardBackContent(backTheme: CardBackTheme) {
 
 private fun cardBackDrawableRes(theme: CardBackTheme): Int = when (theme) {
     CardBackTheme.HOKM_ROYALE_OFFICIAL -> R.drawable.img_hokm_royale_logo
-    CardBackTheme.ROYAL_EMERALD_GOLD -> R.drawable.img_card_back
-    CardBackTheme.LUXURY_BLACK_GOLD -> R.drawable.img_back_black_gold
-    CardBackTheme.DIAMOND_GEOMETRIC -> R.drawable.img_back_diamond
-    CardBackTheme.ACHAEMENID_COLUMNS -> R.drawable.img_back_achaemenid
-    CardBackTheme.PERSEPOLIS_RELIEF -> R.drawable.img_back_persepolis
-    CardBackTheme.PERSIAN_ISLIMI -> R.drawable.img_back_islimi
-    CardBackTheme.PERSIAN_TILEWORK -> R.drawable.img_back_tilework
-    CardBackTheme.PERSIAN_CARPET -> R.drawable.img_back_carpet
-    CardBackTheme.PERSIAN_MINIATURE -> R.drawable.img_back_miniature
-    CardBackTheme.PERSIAN_GHALAMZANI -> R.drawable.img_back_ghalamzani
-    CardBackTheme.PERSIAN_STUCCO -> R.drawable.img_back_stucco
+    CardBackTheme.CYRUS_THE_GREAT -> R.drawable.img_back_cyrus
+    CardBackTheme.PERSEPOLIS_PHOTO -> R.drawable.img_back_persepolis_photo
+    CardBackTheme.LION_AND_SUN -> R.drawable.img_back_lion_sun
+    CardBackTheme.ROYAL_EMERALD -> R.drawable.img_card_back
+    CardBackTheme.BLACK_PREMIUM -> R.drawable.img_back_black_gold
+    CardBackTheme.PERSIAN_HERITAGE -> R.drawable.img_back_islimi
+    CardBackTheme.PERSIAN_TILE -> R.drawable.img_back_tilework
 }

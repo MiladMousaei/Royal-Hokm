@@ -1,6 +1,8 @@
 package com.example.hokm
 
 import android.content.Context
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
@@ -14,6 +16,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import com.example.R
+import com.example.hokm.audio.AudioManager
 import com.example.hokm.data.AppSettings
 import com.example.hokm.data.SettingsDataStore
 import com.example.hokm.engine.PlayerSeat
@@ -30,6 +34,7 @@ import com.example.ui.theme.HokmProTheme
 import com.example.ui.theme.LocalCardBackTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -46,48 +51,71 @@ class CardBackAndNavigationTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `card back collection has exactly 12 unique designs grouped 4 royal and 8 iranian`() {
+    fun `card back collection has exact 8 designs including official logo and 3 uploaded artworks`() {
         val entries = CardBackTheme.entries
-        assertEquals(12, entries.size)
-        assertEquals(12, entries.map { it.persianName }.toSet().size)
+        assertEquals(8, entries.size)
+        assertEquals(8, entries.map { it.persianName }.toSet().size)
 
-        val royal = entries.filter { it.categoryPersian == "سلطنتی و اختصاصی" }
-        val iranian = entries.filter { it.categoryPersian == "تاریخ و هنر ایران" }
-        assertEquals(4, royal.size)
-        assertEquals(8, iranian.size)
+        val expectedOrder = listOf(
+            CardBackTheme.HOKM_ROYALE_OFFICIAL,
+            CardBackTheme.CYRUS_THE_GREAT,
+            CardBackTheme.PERSEPOLIS_PHOTO,
+            CardBackTheme.LION_AND_SUN,
+            CardBackTheme.ROYAL_EMERALD,
+            CardBackTheme.BLACK_PREMIUM,
+            CardBackTheme.PERSIAN_HERITAGE,
+            CardBackTheme.PERSIAN_TILE
+        )
+        assertEquals(expectedOrder, entries)
 
-        val official = entries.filter { it.isOfficialLogo }
-        assertEquals(1, official.size)
-        assertEquals(CardBackTheme.HOKM_ROYALE_OFFICIAL, official.first())
+        val framed = entries.filter { it.isFramedArtwork }
+        assertEquals(
+            setOf(
+                CardBackTheme.CYRUS_THE_GREAT,
+                CardBackTheme.PERSEPOLIS_PHOTO,
+                CardBackTheme.LION_AND_SUN
+            ),
+            framed.toSet()
+        )
+        assertEquals(1, entries.count { it.isOfficialLogo })
+
+        // Verify legacy DataStore enum migration
+        assertEquals(CardBackTheme.ROYAL_EMERALD, CardBackTheme.fromName("ROYAL_EMERALD_GOLD"))
+        assertEquals(CardBackTheme.BLACK_PREMIUM, CardBackTheme.fromName("LUXURY_BLACK_GOLD"))
+        assertEquals(CardBackTheme.PERSIAN_HERITAGE, CardBackTheme.fromName("PERSIAN_ISLIMI"))
+        assertEquals(CardBackTheme.PERSIAN_TILE, CardBackTheme.fromName("PERSIAN_TILEWORK"))
+        assertEquals(CardBackTheme.PERSEPOLIS_PHOTO, CardBackTheme.fromName("PERSEPOLIS_RELIEF"))
+        assertEquals(CardBackTheme.DEFAULT, CardBackTheme.fromName("UNKNOWN_VALUE"))
     }
 
     @Test
-    fun `all 11 card back image drawables and official logo asset exist in resources`() {
+    fun `all 8 card back drawables and real Persian royal background music raw file exist`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val res = context.resources
         val pkg = context.packageName
         val requiredDrawables = listOf(
             "img_hokm_royale_logo",
+            "img_back_cyrus",
+            "img_back_persepolis_photo",
+            "img_back_lion_sun",
             "img_card_back",
             "img_back_black_gold",
-            "img_back_diamond",
-            "img_back_achaemenid",
-            "img_back_persepolis",
             "img_back_islimi",
-            "img_back_tilework",
-            "img_back_carpet",
-            "img_back_miniature",
-            "img_back_ghalamzani",
-            "img_back_stucco"
+            "img_back_tilework"
         )
         requiredDrawables.forEach { name ->
             val id = res.getIdentifier(name, "drawable", pkg)
             assertTrue("Missing drawable resource: $name", id != 0)
         }
+
+        val musicId = res.getIdentifier("bg_music_persian_royal", "raw", pkg)
+        assertEquals(R.raw.bg_music_persian_royal, musicId)
+        val rawLength = res.openRawResource(musicId).use { it.readBytes().size }
+        assertTrue("Background music OGG file must be substantial (>500KB), got $rawLength", rawLength > 500_000)
     }
 
     @Test
-    fun `datastore persists all 12 card back themes without altering card face theme and resets cleanly`() = runBlocking {
+    fun `datastore persists all 8 card back themes without altering card face theme and persists music toggle`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val store = SettingsDataStore(context)
         store.updateCardTheme(CardTheme.PERSIAN_TRADITIONAL)
@@ -96,23 +124,41 @@ class CardBackAndNavigationTest {
             store.updateCardBackTheme(theme)
             val loaded = store.getSettingsOnce()
             assertEquals(theme.name, loaded.cardBackThemeId)
-            // Card face theme must remain completely unaffected
             assertEquals(CardTheme.PERSIAN_TRADITIONAL.name, loaded.cardThemeId)
         }
 
-        store.updateCardBackTheme(CardBackTheme.PERSIAN_MINIATURE)
+        store.setMusicEnabled(false)
+        assertFalse(store.getSettingsOnce().musicEnabled)
+        store.setMusicEnabled(true)
+        assertTrue(store.getSettingsOnce().musicEnabled)
+
+        store.updateCardBackTheme(CardBackTheme.LION_AND_SUN)
         store.resetAppearanceDefaults()
         assertEquals(CardBackTheme.DEFAULT.name, store.getSettingsOnce().cardBackThemeId)
     }
 
     @Test
-    fun `settings screen shows all 12 card back themes and handles selection and reset`() {
+    fun `audio manager releases music player cleanly on release and keeps existing toggle API`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val audio = AudioManager(context)
+        audio.musicEnabled = true
+        audio.onForeground()
+        audio.musicEnabled = false
+        audio.onBackground()
+        audio.release()
+        assertFalse(audio.isMusicPlaying())
+        assertFalse(audio.hasActiveMusicPlayerInstance())
+    }
+
+    @Test
+    fun `settings screen shows exact 8 card back themes, existing single music switch, and handles selection and reset`() {
         var selectedTheme: CardBackTheme? = null
         var resetClicked = false
+        var musicToggled = false
         composeRule.setContent {
             HokmProTheme {
                 SettingsScreen(
-                    settings = AppSettings(cardBackThemeId = CardBackTheme.ROYAL_EMERALD_GOLD.name),
+                    settings = AppSettings(cardBackThemeId = CardBackTheme.ROYAL_EMERALD.name),
                     hasSavedGame = false,
                     onDifficultyChange = {},
                     onTargetPointsChange = {},
@@ -122,7 +168,7 @@ class CardBackAndNavigationTest {
                     onResetCardBackDefault = { resetClicked = true },
                     onResetAppearanceDefaults = {},
                     onToggleSound = {},
-                    onToggleMusic = {},
+                    onToggleMusic = { musicToggled = true },
                     onToggleSingleTap = {},
                     onAnimationSpeedChange = {},
                     onClearSavedGame = {},
@@ -135,7 +181,7 @@ class CardBackAndNavigationTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_card_back_section").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("طرح پشت کارت‌ها (۱۲ طرح)").assertIsDisplayed()
+        composeRule.onNodeWithText("طرح پشت کارت‌ها (۸ طرح)").assertIsDisplayed()
 
         CardBackTheme.entries.forEach { theme ->
             composeRule.onNodeWithTag("card_back_theme_${theme.name.lowercase()}")
@@ -143,36 +189,40 @@ class CardBackAndNavigationTest {
                 .assertIsDisplayed()
         }
 
-        composeRule.onNodeWithTag("card_back_theme_hokm_royale_official")
+        composeRule.onNodeWithTag("card_back_theme_cyrus_the_great")
             .performScrollTo()
             .performClick()
-        assertEquals(CardBackTheme.HOKM_ROYALE_OFFICIAL, selectedTheme)
+        assertEquals(CardBackTheme.CYRUS_THE_GREAT, selectedTheme)
+
+        composeRule.onNodeWithTag("card_back_theme_persepolis_photo")
+            .performScrollTo()
+            .performClick()
+        assertEquals(CardBackTheme.PERSEPOLIS_PHOTO, selectedTheme)
+
+        composeRule.onNodeWithTag("card_back_theme_lion_and_sun")
+            .performScrollTo()
+            .performClick()
+        assertEquals(CardBackTheme.LION_AND_SUN, selectedTheme)
 
         composeRule.onNodeWithTag("settings_reset_card_back_button")
             .performScrollTo()
             .performClick()
         assertTrue(resetClicked)
+
+        // Verify the exact existing music toggle still works
+        composeRule.onNodeWithTag("settings_music_switch")
+            .performScrollTo()
+            .performClick()
+        assertTrue(musicToggled)
     }
 
     @Test
-    fun `official logo card back renders exact official logo content description and inherits LocalCardBackTheme`() {
-        composeRule.setContent {
-            HokmProTheme(cardBackTheme = CardBackTheme.HOKM_ROYALE_OFFICIAL) {
-                PlayingCardBack(modifier = Modifier.width(96.dp))
-            }
-        }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("پشت کارت: لوگوی رسمی HOKM ROYALE")
-            .assertIsDisplayed()
-    }
-
-    @Test
-    fun `all 12 card backs render consistently via LocalCardBackTheme for single player and bluetooth tables`() {
+    fun `all 8 card backs render consistently via LocalCardBackTheme for single player and bluetooth tables`() {
         composeRule.setContent {
             HokmProTheme {
-                androidx.compose.foundation.layout.Column {
+                Column {
                     CardBackTheme.entries.chunked(4).forEach { row ->
-                        androidx.compose.foundation.layout.Row {
+                        Row {
                             row.forEach { theme ->
                                 CompositionLocalProvider(LocalCardBackTheme provides theme) {
                                     PlayingCardBack(modifier = Modifier.width(64.dp))
@@ -203,21 +253,16 @@ class CardBackAndNavigationTest {
         assertEquals(2_000L, DoubleBackExitTracker.DEFAULT_EXIT_WINDOW_MS)
 
         val tracker = DoubleBackExitTracker()
-        // 1st press shows warning
         assertEquals(DoubleBackExitTracker.BackExitAction.SHOW_WARNING, tracker.onBackPressed(1_000L))
-        // 2nd press within 2000ms exits
         assertEquals(DoubleBackExitTracker.BackExitAction.EXIT_APP, tracker.onBackPressed(2_500L))
 
-        // Exact 2000ms boundary exits
         assertEquals(DoubleBackExitTracker.BackExitAction.SHOW_WARNING, tracker.onBackPressed(10_000L))
         assertEquals(DoubleBackExitTracker.BackExitAction.EXIT_APP, tracker.onBackPressed(12_000L))
 
-        // >2000ms resets timer and counts as a new 1st press
         assertEquals(DoubleBackExitTracker.BackExitAction.SHOW_WARNING, tracker.onBackPressed(20_000L))
         assertEquals(DoubleBackExitTracker.BackExitAction.SHOW_WARNING, tracker.onBackPressed(22_001L))
         assertEquals(DoubleBackExitTracker.BackExitAction.EXIT_APP, tracker.onBackPressed(23_200L))
 
-        // Manual reset clears pending state
         assertEquals(DoubleBackExitTracker.BackExitAction.SHOW_WARNING, tracker.onBackPressed(30_000L))
         tracker.reset()
         assertEquals(DoubleBackExitTracker.BackExitAction.SHOW_WARNING, tracker.onBackPressed(30_500L))
@@ -262,7 +307,7 @@ class CardBackAndNavigationTest {
     }
 
     @Test
-    fun `rules screen displays all 6 sections matching RuleEngine scoring and handles back`() {
+    fun `rules screen displays all 6 sections matching RuleEngine scoring and 8 card backs`() {
         var backPressed = false
         composeRule.setContent {
             HokmProTheme {
@@ -285,6 +330,10 @@ class CardBackAndNavigationTest {
         composeRule.onNodeWithText("۱ امتیاز").assertIsDisplayed()
         composeRule.onNodeWithText("۲ امتیاز").assertIsDisplayed()
         composeRule.onNodeWithText("۳ امتیاز").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("rules_section_features").performScrollTo()
+        composeRule.onNodeWithText("۶ طرح میز، ۵ طرح رویه کارت و ۸ طرح اختصاصی و ایرانی پشت کارت با ذخیره دائمی.")
+            .assertIsDisplayed()
 
         composeRule.onNodeWithTag("subscreen_back_button").performClick()
         assertTrue(backPressed)

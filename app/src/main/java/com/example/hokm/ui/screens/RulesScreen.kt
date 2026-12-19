@@ -242,7 +242,7 @@ fun RulesScreen(onBack: () -> Unit) {
                 ModeInfoRow(
                     icon = Icons.Rounded.Palette,
                     title = "طرح میز، رویه و پشت کارت",
-                    desc = "۶ طرح میز، ۵ طرح رویه کارت و ۱۲ طرح اختصاصی و ایرانی پشت کارت با ذخیره دائمی."
+                    desc = "۶ طرح میز، ۵ طرح رویه کارت و ۸ طرح اختصاصی و ایرانی پشت کارت با ذخیره دائمی."
                 )
                 ModeInfoRow(
                     icon = Icons.Rounded.SentimentSatisfiedAlt,

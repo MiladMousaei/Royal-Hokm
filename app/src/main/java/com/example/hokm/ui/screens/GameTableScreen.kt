@@ -84,6 +84,7 @@ import com.example.hokm.engine.PlayerSeat
 import com.example.hokm.engine.ReactionType
 import com.example.hokm.engine.RuleEngine
 import com.example.hokm.engine.Suit
+import com.example.hokm.engine.TurnTimerState
 import com.example.hokm.engine.toPersianDigits
 import com.example.hokm.ui.AnimationController
 import com.example.hokm.ui.HokmUiState
@@ -213,6 +214,7 @@ fun GameTableScreen(
                 cardCount = seatCardCount(partnerSeat),
                 isOnline = partnerSeat in uiState.btOnlineSeats,
                 overrideBitmap = remoteBitmapFor(partnerSeat),
+                turnTimer = if (uiState.turnTimer.activeSeat == partnerSeat) uiState.turnTimer else null,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = if (isNarrow) 70.dp else 78.dp)
@@ -226,6 +228,7 @@ fun GameTableScreen(
                 isRightSide = true,
                 isOnline = rightSeat in uiState.btOnlineSeats,
                 overrideBitmap = remoteBitmapFor(rightSeat),
+                turnTimer = if (uiState.turnTimer.activeSeat == rightSeat) uiState.turnTimer else null,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 6.dp, bottom = 74.dp)
@@ -239,6 +242,7 @@ fun GameTableScreen(
                 isRightSide = false,
                 isOnline = leftSeat in uiState.btOnlineSeats,
                 overrideBitmap = remoteBitmapFor(leftSeat),
+                turnTimer = if (uiState.turnTimer.activeSeat == leftSeat) uiState.turnTimer else null,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 6.dp, bottom = 74.dp)
@@ -387,12 +391,14 @@ fun GameTableScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.padding(bottom = 4.dp)
                 ) {
+                    val viewerIsActiveTurn = state.currentTurn == viewerSeat && state.phase == GamePhase.PLAYING
                     AvatarBadge(
                         avatarId = state.seatProfiles[viewerSeat]?.avatarId ?: 0,
                         size = 34.dp,
-                        isActiveTurn = state.currentTurn == viewerSeat && state.phase == GamePhase.PLAYING,
+                        isActiveTurn = viewerIsActiveTurn,
                         isHakem = state.hakemSeat == viewerSeat,
-                        customAvatarPath = customPathFor(viewerSeat)
+                        customAvatarPath = customPathFor(viewerSeat),
+                        turnTimer = if (viewerIsActiveTurn && uiState.turnTimer.activeSeat == viewerSeat) uiState.turnTimer else null
                     )
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -750,6 +756,7 @@ private fun NorthSeatArea(
     cardCount: Int,
     isOnline: Boolean = false,
     overrideBitmap: Bitmap? = null,
+    turnTimer: TurnTimerState? = null,
     modifier: Modifier = Modifier
 ) {
     val isTurn = state.currentTurn == seat && state.phase == GamePhase.PLAYING
@@ -767,7 +774,8 @@ private fun NorthSeatArea(
                 size = 38.dp,
                 isActiveTurn = isTurn,
                 isHakem = isHakem,
-                overrideBitmap = overrideBitmap
+                overrideBitmap = overrideBitmap,
+                turnTimer = if (isTurn) turnTimer else null
             )
             Surface(
                 shape = RoundedCornerShape(14.dp),
@@ -825,6 +833,7 @@ private fun SideSeatArea(
     isRightSide: Boolean,
     isOnline: Boolean = false,
     overrideBitmap: Bitmap? = null,
+    turnTimer: TurnTimerState? = null,
     modifier: Modifier = Modifier
 ) {
     val isTurn = state.currentTurn == seat && state.phase == GamePhase.PLAYING
@@ -838,7 +847,8 @@ private fun SideSeatArea(
             size = 38.dp,
             isActiveTurn = isTurn,
             isHakem = isHakem,
-            overrideBitmap = overrideBitmap
+            overrideBitmap = overrideBitmap,
+            turnTimer = if (isTurn) turnTimer else null
         )
         Spacer(modifier = Modifier.height(4.dp))
         Surface(

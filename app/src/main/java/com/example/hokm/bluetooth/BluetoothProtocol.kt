@@ -365,7 +365,8 @@ data class ProjectedGameSnapshot(
     val onlineSeats: Set<PlayerSeat> = emptySet(),
     val matchStartTimeMillis: Long,
     val statusMessage: String,
-    val lastTrumpCutEvent: TrumpCutEvent? = null
+    val lastTrumpCutEvent: TrumpCutEvent? = null,
+    val turnRemainingMs: Long? = null
 ) {
     fun toPayload(): Map<String, String> {
         val map = mutableMapOf<String, String>()
@@ -415,6 +416,7 @@ data class ProjectedGameSnapshot(
                 cut.timestampMs.toString()
             ).joinToString(",")
         }
+        turnRemainingMs?.let { map["turnRemMs"] = it.coerceAtLeast(0L).toString() }
         return map
     }
 
@@ -425,7 +427,8 @@ data class ProjectedGameSnapshot(
             pairing: BtMatchPairing,
             roomMode: BtRoomMode = BtRoomMode.TWO_PLAYER_AI,
             onlineSeats: Set<PlayerSeat> = emptySet(),
-            lastTrumpCutEvent: TrumpCutEvent? = null
+            lastTrumpCutEvent: TrumpCutEvent? = null,
+            turnRemainingMs: Long? = null
         ): ProjectedGameSnapshot {
             return ProjectedGameSnapshot(
                 viewerSeat = recipientSeat,
@@ -453,7 +456,8 @@ data class ProjectedGameSnapshot(
                 onlineSeats = onlineSeats,
                 matchStartTimeMillis = state.matchStartTimeMillis,
                 statusMessage = state.statusMessage,
-                lastTrumpCutEvent = lastTrumpCutEvent
+                lastTrumpCutEvent = lastTrumpCutEvent,
+                turnRemainingMs = turnRemainingMs
             )
         }
 
@@ -536,7 +540,8 @@ data class ProjectedGameSnapshot(
                                 timestampMs = parts[5].toLong()
                             )
                         }.getOrNull()
-                    }
+                    },
+                    turnRemainingMs = map["turnRemMs"]?.toLongOrNull()?.coerceAtLeast(0L)
                 )
             }.getOrNull()
         }

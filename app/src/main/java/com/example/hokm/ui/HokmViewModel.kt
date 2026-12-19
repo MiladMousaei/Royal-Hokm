@@ -2,6 +2,7 @@ package com.example.hokm.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.hokm.audio.AudioManager
@@ -47,6 +48,8 @@ import com.example.hokm.engine.Suit
 import com.example.hokm.engine.Team
 import com.example.hokm.engine.TrumpCutDetector
 import com.example.hokm.engine.TrumpCutEvent
+import com.example.hokm.engine.TurnAutoPlaySelector
+import com.example.hokm.engine.TurnTimerState
 import com.example.ui.theme.CardBackTheme
 import com.example.ui.theme.CardTheme
 import com.example.ui.theme.TableTheme
@@ -110,7 +113,9 @@ data class HokmUiState(
     val showReactionPicker: Boolean = false,
     val reactionCooldownRemainingMs: Long = 0L,
     val activeReactions: Map<PlayerSeat, ActiveReaction> = emptyMap(),
-    val activeTrumpCutEvent: TrumpCutEvent? = null
+    val activeTrumpCutEvent: TrumpCutEvent? = null,
+    // --- 50-Second Player Turn Timer ---
+    val turnTimer: TurnTimerState = TurnTimerState()
 )
 
 class HokmViewModel(
@@ -122,7 +127,7 @@ class HokmViewModel(
     val settingsStore = SettingsDataStore(application)
     private val engine = GameEngine()
     private val aiEngine = AiDecisionEngine()
-    val audioManager = AudioManager()
+    val audioManager = AudioManager(application)
     val btManager = BluetoothClassicManager(application)
 
     val settingsState: StateFlow<AppSettings> = settingsStore.settingsFlow
@@ -157,6 +162,10 @@ class HokmViewModel(
     private var toastJob: Job? = null
     private var trumpCutJob: Job? = null
     private var cooldownTickJob: Job? = null
+    private var turnTimerJob: Job? = null
+    private var turnTimerToken: Long = 0L
+    private var pausedTurnSeat: PlayerSeat? = null
+    private var pausedTurnRemainingMs: Long = 0L
     private val reactionClearJobs = mutableMapOf<PlayerSeat, Job>()
     private var matchRecordedForCurrentGame = false
 
@@ -203,6 +212,7 @@ class HokmViewModel(
                     BtConnectionStatus.DISCONNECTED -> {
                         if (ui.btRole == BtLobbyRole.GUEST && ui.isBluetoothMatch && ui.currentScreen == AppScreen.GAME) {
                             flowJob?.cancel()
+                            stopTurnTimer()
                             _uiState.update {
                                 it.copy(
                                     btPausedByDisconnect = true,
@@ -239,6 +249,7 @@ class HokmViewModel(
                             rebuildAndBroadcastRoomState()
                             if (ui.isBluetoothMatch && ui.currentScreen == AppScreen.GAME) {
                                 flowJob?.cancel()
+                                stopTurnTimer()
                                 val droppedName = existing?.name ?: event.deviceName
                                 _uiState.update {
                                     it.copy(
@@ -419,6 +430,7 @@ class HokmViewModel(
                         btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "حرکت غیرمجاز توسط میزبان رد شد"))
                         return
                     }
+                    stopTurnTimer()
                     val hokm = state.hokmSuit
                     val cutEvent = if (hokm != null) {
                         TrumpCutDetector.detectTrumpCut(
@@ -696,6 +708,14 @@ class HokmViewModel(
                 matchSummary = summary
             )
         }
+
+        // Sync display-only timer on Bluetooth Guests (Host remains the sole authority for timeout auto-play)
+        if (TurnAutoPlaySelector.shouldRunTimerForState(rendered, isBluetoothMatch = true, btRoomMode = projected.roomMode)) {
+            val syncedRemaining = projected.turnRemainingMs ?: TurnTimerState.TURN_DURATION_MS
+            startTurnTimer(seat = rendered.currentTurn, initialRemainingMs = syncedRemaining, authoritative = false)
+        } else {
+            stopTurnTimer()
+        }
     }
 
     /**
@@ -709,6 +729,12 @@ class HokmViewModel(
         val ui = _uiState.value
         if (!ui.isBluetoothMatch || ui.btRole != BtLobbyRole.HOST) return
         val online = activeOnlineSeats()
+        val currentTimer = ui.turnTimer
+        val syncedTimerMs = if (currentTimer.isRunning && currentTimer.activeSeat == state.currentTurn) {
+            currentTimer.remainingMs
+        } else {
+            null
+        }
         btSeatToClient.forEach { (seat, clientId) ->
             val projected = ProjectedGameSnapshot.fromHostState(
                 state = state,
@@ -716,7 +742,8 @@ class HokmViewModel(
                 pairing = BtMatchPairing.COMPETITIVE,
                 roomMode = ui.btRoomMode,
                 onlineSeats = online,
-                lastTrumpCutEvent = trumpCutEvent
+                lastTrumpCutEvent = trumpCutEvent,
+                turnRemainingMs = syncedTimerMs
             )
             btManager.sendTo(clientId, BtMessageType.GAME_STATE_SYNC, projected.toPayload())
         }
@@ -938,6 +965,7 @@ class HokmViewModel(
     fun leaveBluetoothSession() {
         audioManager.playTap()
         flowJob?.cancel()
+        stopTurnTimer()
         btManager.disconnectAndReset()
         btClientToSeat.clear()
         btSeatToClient.clear()
@@ -966,10 +994,12 @@ class HokmViewModel(
     fun onAppForeground() {
         audioManager.onForeground()
         btManager.refreshState()
+        resumeTurnTimerIfEligible()
     }
 
     fun onAppBackground() {
         audioManager.onBackground()
+        pauseTurnTimer()
         persistCurrentGameAsync()
     }
 
@@ -981,6 +1011,7 @@ class HokmViewModel(
 
     fun navigateTo(screen: AppScreen) {
         audioManager.playTap()
+        if (screen != AppScreen.GAME) stopTurnTimer()
         _uiState.update { it.copy(currentScreen = screen, showInGameMenu = false) }
     }
 
@@ -1007,6 +1038,7 @@ class HokmViewModel(
             }
             current.currentScreen == AppScreen.GAME -> {
                 flowJob?.cancel()
+                stopTurnTimer()
                 persistCurrentGameAsync()
                 if (current.isBluetoothMatch) {
                     btManager.disconnectAndReset()
@@ -1034,6 +1066,7 @@ class HokmViewModel(
     fun startNewGame(overrideDifficulty: Difficulty? = null) {
         audioManager.playTap()
         flowJob?.cancel()
+        stopTurnTimer()
         if (_uiState.value.isBluetoothMatch && _uiState.value.btRole == BtLobbyRole.HOST) {
             startBluetoothMatchAsHost()
             return
@@ -1085,6 +1118,7 @@ class HokmViewModel(
     fun continueSavedGame() {
         audioManager.playTap()
         flowJob?.cancel()
+        stopTurnTimer()
         viewModelScope.launch {
             val snapshot = repository.getSavedSnapshotOnce()
             if (snapshot == null) {
@@ -1195,17 +1229,20 @@ class HokmViewModel(
         executeHumanPlay(card)
     }
 
-    private fun executeHumanPlay(card: Card) {
+    private fun executeHumanPlay(card: Card, isAutoPlay: Boolean = false) {
         val ui = _uiState.value
         val state = ui.gameState ?: return
 
         if (ui.isBluetoothMatch && ui.btRole == BtLobbyRole.GUEST) {
+            if (isAutoPlay) return // Guests never execute authoritative timeout auto-play
+            stopTurnTimer()
             audioManager.playCardPlace()
             btManager.send(BtMessageType.CARD_PLAYED, mapOf("card" to card.id))
             _uiState.update { it.copy(selectedCard = null, isActionLocked = true) }
             return
         }
 
+        stopTurnTimer()
         val hokm = state.hokmSuit
         val playingSeat = state.currentTurn
         val cutEvent = if (hokm != null) {
@@ -1333,14 +1370,18 @@ class HokmViewModel(
                     GamePhase.PLAYING -> {
                         if (isBtHost && state.currentTurn in remoteSeats) {
                             _uiState.update { it.copy(isActionLocked = true) }
+                            startTurnTimer(state.currentTurn)
                             syncHostStateToAllGuests(state)
                             break
                         }
                         if (state.isHumanTurn()) {
                             _uiState.update { it.copy(isActionLocked = false) }
+                            startTurnTimer(state.currentTurn)
+                            if (isBtHost) syncHostStateToAllGuests(state)
                             break
                         } else {
                             // Only reached when seat is an AI (NEVER in 4P real Bluetooth mode!)
+                            stopTurnTimer()
                             _uiState.update { it.copy(isActionLocked = true) }
                             delay(anim.aiThinkBaseMs + Random.nextLong(anim.aiThinkVarianceMs))
 
@@ -1481,6 +1522,141 @@ class HokmViewModel(
     fun toggleInGameMenu(show: Boolean) {
         audioManager.playTap()
         _uiState.update { it.copy(showInGameMenu = show) }
+        if (show) {
+            pauseTurnTimer()
+        } else {
+            resumeTurnTimerIfEligible()
+        }
+    }
+
+    // --- 50-Second Authoritative Turn Timer Management ---
+    private fun startTurnTimer(
+        seat: PlayerSeat,
+        initialRemainingMs: Long = TurnTimerState.TURN_DURATION_MS,
+        authoritative: Boolean = !(_uiState.value.isBluetoothMatch && _uiState.value.btRole == BtLobbyRole.GUEST)
+    ) {
+        val ui = _uiState.value
+        val state = ui.gameState ?: return
+        if (ui.currentScreen != AppScreen.GAME || ui.btPausedByDisconnect || ui.showInGameMenu) {
+            stopTurnTimer()
+            return
+        }
+        if (!TurnAutoPlaySelector.shouldRunTimerForState(state, ui.isBluetoothMatch, ui.btRoomMode)) {
+            stopTurnTimer()
+            return
+        }
+        if (state.currentTurn != seat) return
+
+        // Always cancel any existing timer before starting a new one (strict single-instance guarantee)
+        turnTimerJob?.cancel()
+        val myToken = ++turnTimerToken
+        pausedTurnSeat = null
+        pausedTurnRemainingMs = 0L
+
+        val safeInitial = initialRemainingMs.coerceIn(0L, TurnTimerState.TURN_DURATION_MS)
+        val deadlineMs = SystemClock.elapsedRealtime() + safeInitial
+        _uiState.update {
+            it.copy(
+                turnTimer = TurnTimerState(
+                    activeSeat = seat,
+                    remainingMs = safeInitial,
+                    totalMs = TurnTimerState.TURN_DURATION_MS,
+                    isRunning = true
+                )
+            )
+        }
+
+        turnTimerJob = viewModelScope.launch {
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                val remaining = (deadlineMs - now).coerceAtLeast(0L)
+                val snap = _uiState.value
+                val curState = snap.gameState
+                if (
+                    turnTimerToken != myToken ||
+                    snap.currentScreen != AppScreen.GAME ||
+                    snap.btPausedByDisconnect ||
+                    snap.showInGameMenu ||
+                    curState == null ||
+                    curState.phase != GamePhase.PLAYING ||
+                    curState.currentTurn != seat
+                ) {
+                    return@launch
+                }
+
+                _uiState.update {
+                    it.copy(
+                        turnTimer = TurnTimerState(
+                            activeSeat = seat,
+                            remainingMs = remaining,
+                            totalMs = TurnTimerState.TURN_DURATION_MS,
+                            isRunning = remaining > 0L
+                        )
+                    )
+                }
+
+                if (remaining <= 0L) {
+                    if (authoritative) {
+                        handleTurnTimeout(seat, myToken)
+                    }
+                    return@launch
+                }
+                delay(TurnTimerState.TICK_INTERVAL_MS.coerceAtMost(remaining))
+            }
+        }
+    }
+
+    private fun pauseTurnTimer() {
+        val timer = _uiState.value.turnTimer
+        if (timer.isRunning && timer.activeSeat != null && timer.remainingMs > 0L) {
+            pausedTurnSeat = timer.activeSeat
+            pausedTurnRemainingMs = timer.remainingMs
+        }
+        turnTimerJob?.cancel()
+        turnTimerJob = null
+        turnTimerToken++
+        _uiState.update { it.copy(turnTimer = TurnTimerState()) }
+    }
+
+    private fun resumeTurnTimerIfEligible() {
+        val ui = _uiState.value
+        val state = ui.gameState ?: return
+        if (ui.currentScreen != AppScreen.GAME || ui.btPausedByDisconnect || ui.showInGameMenu) return
+        if (!TurnAutoPlaySelector.shouldRunTimerForState(state, ui.isBluetoothMatch, ui.btRoomMode)) {
+            stopTurnTimer()
+            return
+        }
+        val authoritative = !(ui.isBluetoothMatch && ui.btRole == BtLobbyRole.GUEST)
+        val resumeMs = if (pausedTurnSeat == state.currentTurn && pausedTurnRemainingMs > 0L) {
+            pausedTurnRemainingMs
+        } else {
+            TurnTimerState.TURN_DURATION_MS
+        }
+        startTurnTimer(state.currentTurn, initialRemainingMs = resumeMs, authoritative = authoritative)
+    }
+
+    private fun stopTurnTimer() {
+        pausedTurnSeat = null
+        pausedTurnRemainingMs = 0L
+        turnTimerJob?.cancel()
+        turnTimerJob = null
+        turnTimerToken++
+        if (_uiState.value.turnTimer.isRunning || _uiState.value.turnTimer.activeSeat != null) {
+            _uiState.update { it.copy(turnTimer = TurnTimerState()) }
+        }
+    }
+
+    private fun handleTurnTimeout(expectedSeat: PlayerSeat, token: Long) {
+        if (turnTimerToken != token) return
+        val ui = _uiState.value
+        val state = ui.gameState ?: return
+        if (ui.isBluetoothMatch && ui.btRole == BtLobbyRole.GUEST) return
+        if (ui.btPausedByDisconnect || ui.showInGameMenu || ui.currentScreen != AppScreen.GAME) return
+        if (state.phase != GamePhase.PLAYING || state.currentTurn != expectedSeat) return
+
+        val autoCard = TurnAutoPlaySelector.selectLegalCard(state, expectedSeat) ?: return
+        showToast("زمان نوبت تمام شد — کارت به‌صورت خودکار بازی شد")
+        executeHumanPlay(autoCard, isAutoPlay = true)
     }
 
     // --- Profile, Avatar & Settings Persistence via Jetpack DataStore ---
@@ -1833,6 +2009,7 @@ class HokmViewModel(
     override fun onCleared() {
         super.onCleared()
         flowJob?.cancel()
+        stopTurnTimer()
         bannerJob?.cancel()
         toastJob?.cancel()
         trumpCutJob?.cancel()

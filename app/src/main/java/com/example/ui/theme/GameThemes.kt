@@ -183,115 +183,91 @@ enum class CardTheme(
 }
 
 /**
- * Twelve distinct, high-resolution, symmetrical playing card back designs:
- * 4 Royal & Exclusive designs (including the official HOKM ROYALE logo card)
- * + 8 Iranian History & Art heritage designs.
+ * Eight distinct, royal & Iranian heritage playing card back designs:
+ * 1. HOKM ROYALE (official logo)
+ * 2. کوروش بزرگ (uploaded portrait IMG_1868)
+ * 3. تخت جمشید (uploaded photograph IMG_1866)
+ * 4. شیر و خورشید (uploaded golden emblem IMG_1867)
+ * 5. Royal Emerald
+ * 6. Black Premium
+ * 7. Persian Heritage (Islimi / Gol-o-Boteh)
+ * 8. Persian Tile
  *
  * Changing [CardBackTheme] affects ONLY the back of cards and never alters card faces,
  * ranks, suits, or game rules.
  */
 enum class CardBackTheme(
     val persianName: String,
-    val categoryPersian: String,
     val borderColor: Color,
     val innerAccent: Color,
     val baseColor: Color,
-    val isOfficialLogo: Boolean = false
+    val isOfficialLogo: Boolean = false,
+    val isFramedArtwork: Boolean = false
 ) {
-    // --- Royal & Exclusive (4) ---
     HOKM_ROYALE_OFFICIAL(
-        persianName = "حکم رویال رسمی",
-        categoryPersian = "سلطنتی و اختصاصی",
+        persianName = "HOKM ROYALE",
         borderColor = Color(0xFFD9B44A),
         innerAccent = Color(0xFFF3D982),
         baseColor = Color(0xFF062608),
         isOfficialLogo = true
     ),
-    ROYAL_EMERALD_GOLD(
-        persianName = "سبز سلطنتی و طلایی",
-        categoryPersian = "سلطنتی و اختصاصی",
+    CYRUS_THE_GREAT(
+        persianName = "کوروش بزرگ",
+        borderColor = Color(0xFFD9B44A),
+        innerAccent = Color(0xFFF0D27D),
+        baseColor = Color(0xFF1D150E),
+        isFramedArtwork = true
+    ),
+    PERSEPOLIS_PHOTO(
+        persianName = "تخت جمشید",
+        borderColor = Color(0xFFE2BE62),
+        innerAccent = Color(0xFFF4DC8E),
+        baseColor = Color(0xFF0F2134),
+        isFramedArtwork = true
+    ),
+    LION_AND_SUN(
+        persianName = "شیر و خورشید",
+        borderColor = Color(0xFFE3BC55),
+        innerAccent = Color(0xFFF8DF88),
+        baseColor = Color(0xFF000000),
+        isFramedArtwork = true
+    ),
+    ROYAL_EMERALD(
+        persianName = "سبز زمردی",
         borderColor = Color(0xFFD9B44A),
         innerAccent = Color(0xFF0F5132),
         baseColor = Color(0xFF062A1C)
     ),
-    LUXURY_BLACK_GOLD(
-        persianName = "مشکی و طلایی لوکس",
-        categoryPersian = "سلطنتی و اختصاصی",
+    BLACK_PREMIUM(
+        persianName = "مشکی لوکس",
         borderColor = Color(0xFFE5C467),
         innerAccent = Color(0xFFD4AF37),
         baseColor = Color(0xFF0B0C10)
     ),
-    DIAMOND_GEOMETRIC(
-        persianName = "الماسی طلایی",
-        categoryPersian = "سلطنتی و اختصاصی",
-        borderColor = Color(0xFFE8C868),
-        innerAccent = Color(0xFF1F6E75),
-        baseColor = Color(0xFF062229)
-    ),
-
-    // --- Iranian History & Art (8) ---
-    ACHAEMENID_COLUMNS(
-        persianName = "طرح هخامنشی",
-        categoryPersian = "تاریخ و هنر ایران",
-        borderColor = Color(0xFFD6B159),
-        innerAccent = Color(0xFF8C6E33),
-        baseColor = Color(0xFF23272A)
-    ),
-    PERSEPOLIS_RELIEF(
-        persianName = "طرح تخت جمشید",
-        categoryPersian = "تاریخ و هنر ایران",
-        borderColor = Color(0xFFDFB860),
-        innerAccent = Color(0xFF285348),
-        baseColor = Color(0xFF142D28)
-    ),
-    PERSIAN_ISLIMI(
-        persianName = "اصالت ایرانی (اسلیمی)",
-        categoryPersian = "تاریخ و هنر ایران",
+    PERSIAN_HERITAGE(
+        persianName = "اسلیمی ایرانی",
         borderColor = Color(0xFFD9B555),
         innerAccent = Color(0xFF2B8A82),
         baseColor = Color(0xFF08222B)
     ),
-    PERSIAN_TILEWORK(
+    PERSIAN_TILE(
         persianName = "کاشی‌کاری ایرانی",
-        categoryPersian = "تاریخ و هنر ایران",
         borderColor = Color(0xFF39B5B5),
         innerAccent = Color(0xFF0E4B8E),
         baseColor = Color(0xFF09365E)
-    ),
-    PERSIAN_CARPET(
-        persianName = "فرش ایرانی",
-        categoryPersian = "تاریخ و هنر ایران",
-        borderColor = Color(0xFFD8B05A),
-        innerAccent = Color(0xFF8F1D2C),
-        baseColor = Color(0xFF55101A)
-    ),
-    PERSIAN_MINIATURE(
-        persianName = "مینیاتور ایرانی",
-        categoryPersian = "تاریخ و هنر ایران",
-        borderColor = Color(0xFFE1BF67),
-        innerAccent = Color(0xFF163D9B),
-        baseColor = Color(0xFF0C2461)
-    ),
-    PERSIAN_GHALAMZANI(
-        persianName = "قلم‌زنی سنتی",
-        categoryPersian = "تاریخ و هنر ایران",
-        borderColor = Color(0xFFCFA267),
-        innerAccent = Color(0xFF8D5D38),
-        baseColor = Color(0xFF1E2023)
-    ),
-    PERSIAN_STUCCO(
-        persianName = "گچ‌بری و معماری",
-        categoryPersian = "تاریخ و هنر ایران",
-        borderColor = Color(0xFFC9AA6C),
-        innerAccent = Color(0xFF174938),
-        baseColor = Color(0xFFDED2BA)
     );
 
     companion object {
-        val DEFAULT: CardBackTheme = ROYAL_EMERALD_GOLD
+        val DEFAULT: CardBackTheme = ROYAL_EMERALD
 
-        fun fromName(name: String?): CardBackTheme =
-            entries.firstOrNull { it.name == name } ?: DEFAULT
+        fun fromName(name: String?): CardBackTheme = when (name) {
+            "ROYAL_EMERALD_GOLD" -> ROYAL_EMERALD
+            "LUXURY_BLACK_GOLD" -> BLACK_PREMIUM
+            "PERSIAN_ISLIMI" -> PERSIAN_HERITAGE
+            "PERSIAN_TILEWORK" -> PERSIAN_TILE
+            "PERSEPOLIS_RELIEF" -> PERSEPOLIS_PHOTO
+            else -> entries.firstOrNull { it.name == name } ?: DEFAULT
+        }
     }
 }
 
