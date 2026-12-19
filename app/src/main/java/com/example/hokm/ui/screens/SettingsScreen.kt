@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,9 +48,11 @@ import com.example.hokm.engine.Difficulty
 import com.example.hokm.engine.Rank
 import com.example.hokm.engine.Suit
 import com.example.hokm.engine.toPersianDigits
+import androidx.compose.ui.text.style.TextAlign
 import com.example.hokm.ui.components.HokmTableBackground
 import com.example.hokm.ui.components.PlayingCardBack
 import com.example.hokm.ui.components.PlayingCardView
+import com.example.ui.theme.CardBackTheme
 import com.example.ui.theme.CardTheme
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.DeepEmerald
@@ -70,6 +73,8 @@ fun SettingsScreen(
     onTargetPointsChange: (Int) -> Unit,
     onTableThemeChange: (TableTheme) -> Unit,
     onCardThemeChange: (CardTheme) -> Unit,
+    onCardBackThemeChange: (CardBackTheme) -> Unit = {},
+    onResetCardBackDefault: () -> Unit = {},
     onResetAppearanceDefaults: () -> Unit,
     onToggleSound: () -> Unit,
     onToggleMusic: () -> Unit,
@@ -89,6 +94,7 @@ fun SettingsScreen(
     val currentDiff = settings.difficulty
     val currentTableTheme = TableTheme.fromName(settings.tableThemeId)
     val currentCardTheme = CardTheme.fromName(settings.cardThemeId)
+    val currentCardBackTheme = CardBackTheme.fromName(settings.cardBackThemeId)
 
     SubScreenScaffold(title = "تنظیمات و شخصی‌سازی", onBack = onBack) {
         Column(
@@ -117,6 +123,7 @@ fun SettingsScreen(
                         ) {
                             PlayingCardBack(
                                 overrideTheme = currentCardTheme,
+                                overrideBackTheme = currentCardBackTheme,
                                 modifier = Modifier
                                     .width(56.dp)
                                     .rotate(-10f)
@@ -146,9 +153,10 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "${currentTableTheme.persianName} • ${currentCardTheme.persianName}",
+                        text = "${currentTableTheme.persianName} • ${currentCardBackTheme.persianName}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = IvoryTextMuted
+                        color = IvoryTextMuted,
+                        modifier = Modifier.weight(1f)
                     )
                     OutlinedButton(
                         onClick = onResetAppearanceDefaults,
@@ -268,6 +276,73 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // --- 12 EXCLUSIVE CARD BACK DESIGNS ---
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = EmeraldSurface.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.35f)),
+                modifier = Modifier.testTag("settings_card_back_section")
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "طرح پشت کارت‌ها (۱۲ طرح)",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = GoldHighlight
+                            )
+                            Text(
+                                text = "انتخاب فعلی: ${currentCardBackTheme.persianName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = IvoryTextMuted
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onResetCardBackDefault,
+                            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("settings_reset_card_back_button")
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, tint = GoldHighlight, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("پیش‌فرض", color = GoldHighlight, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "طرح‌های سلطنتی و اختصاصی",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GoldHighlight.copy(alpha = 0.88f)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    CardBackGrid(
+                        items = CardBackTheme.entries.filter { it.categoryPersian == "سلطنتی و اختصاصی" },
+                        selectedTheme = currentCardBackTheme,
+                        onSelect = onCardBackThemeChange
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "طرح‌های تاریخ و هنر ایران",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GoldHighlight.copy(alpha = 0.88f)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    CardBackGrid(
+                        items = CardBackTheme.entries.filter { it.categoryPersian == "تاریخ و هنر ایران" },
+                        selectedTheme = currentCardBackTheme,
+                        onSelect = onCardBackThemeChange
+                    )
                 }
             }
 
@@ -455,6 +530,80 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = DangerRed)
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("پاک‌کردن بازی ذخیره‌شده", color = DangerRed, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardBackGrid(
+    items: List<CardBackTheme>,
+    selectedTheme: CardBackTheme,
+    onSelect: (CardBackTheme) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                pair.forEach { backTheme ->
+                    val selected = backTheme == selectedTheme
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("card_back_theme_${backTheme.name.lowercase()}"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) EmeraldSurfaceElevated else DeepEmerald,
+                        border = BorderStroke(
+                            width = if (selected) 2.2.dp else 0.9.dp,
+                            color = if (selected) GoldHighlight else RoyalGold.copy(alpha = 0.25f)
+                        ),
+                        onClick = { onSelect(backTheme) }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                PlayingCardBack(
+                                    overrideBackTheme = backTheme,
+                                    elevation = if (selected) 8.dp else 3.dp,
+                                    modifier = Modifier.width(74.dp)
+                                )
+                                if (selected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(4.dp)
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(RoyalGold),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "انتخاب شده",
+                                            tint = ObsidianGreen,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(7.dp))
+                            Text(
+                                text = backTheme.persianName,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) GoldHighlight else IvoryText,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                if (pair.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
                 }
             }
         }

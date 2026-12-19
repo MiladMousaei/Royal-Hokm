@@ -17,10 +17,21 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.Stars
+import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
+import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.WorkspacePremium
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -39,9 +51,11 @@ import com.example.hokm.ui.components.HokmTableBackground
 import com.example.hokm.ui.components.SuitVectorIcon
 import com.example.ui.theme.DeepEmerald
 import com.example.ui.theme.EmeraldSurface
+import com.example.ui.theme.EmeraldSurfaceElevated
 import com.example.ui.theme.GoldHighlight
 import com.example.ui.theme.IvoryText
 import com.example.ui.theme.IvoryTextMuted
+import com.example.ui.theme.ObsidianGreen
 import com.example.ui.theme.RoyalGold
 
 @Composable
@@ -98,119 +112,262 @@ fun SubScreenScaffold(
 
 @Composable
 fun RulesScreen(onBack: () -> Unit) {
-    SubScreenScaffold(title = "راهنمای قوانین حکم", onBack = onBack) {
+    SubScreenScaffold(title = "قوانین بازی و راهنما", onBack = onBack) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 24.dp),
+                .padding(bottom = 28.dp)
+                .testTag("rules_screen_content"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Suit Overview Strip
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = EmeraldSurface.copy(alpha = 0.92f),
-                border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.35f))
+            // --- الف) معرفی بازی حکم ---
+            GuideSectionCard(
+                badge = "الف",
+                title = "معرفی بازی حکم",
+                icon = Icons.Rounded.Groups,
+                testTag = "rules_section_intro"
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "چهار خال استاندارد پاسور",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = GoldHighlight
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly
-                    ) {
-                        Suit.entries.forEach { suit ->
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color(0xFFFCF9F0))
-                                    .padding(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
-                                SuitVectorIcon(suit = suit, modifier = Modifier.size(28.dp))
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = suit.persianName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color(0xFF181C22),
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                GuideBullet("حکم یک بازی چهارنفره ایرانی با یک دسته کامل ۵۲ کارتی است.")
+                GuideBullet("بازیکنان روبه‌روی هم در دو تیم دونفره قرار می‌گیرند (شما و هم‌تیمی در برابر دو حریف).")
+                GuideBullet("هدف هر تیم در هر راند، بردن زودتر حداقل ۷ دست از مجموع ۱۳ دست است.")
+            }
+
+            // --- ب) انتخاب حاکم ---
+            GuideSectionCard(
+                badge = "ب",
+                title = "انتخاب حاکم و پخش کارت‌ها",
+                icon = Icons.Rounded.Stars,
+                testTag = "rules_section_hakem"
+            ) {
+                GuideBullet("در ابتدای مسابقه، یکی از بازیکنان به‌صورت تصادفی به‌عنوان «حاکم» انتخاب می‌شود.")
+                GuideBullet("ابتدا ۵ کارت به هر بازیکن داده می‌شود تا حاکم با دیدن آن‌ها، خال «حکم» را تعیین کند.")
+                GuideBullet("پس از مشخص شدن حکم، ۸ کارت باقی‌مانده در دو نوبت چهارتایی پخش می‌شود تا هر بازیکن ۱۳ کارت داشته باشد.")
+                GuideBullet("شروع دست اول با حاکم است و ترتیب بازی به‌صورت پادساعتگرد (به سمت راست) ادامه می‌یابد.")
+            }
+
+            // --- ج) آموزش نحوه بازی ---
+            GuideSectionCard(
+                badge = "ج",
+                title = "آموزش نحوه بازی",
+                icon = Icons.Rounded.Style,
+                testTag = "rules_section_gameplay"
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    Suit.entries.forEach { suit ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFFFCF9F0))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            SuitVectorIcon(suit = suit, modifier = Modifier.size(26.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = suit.persianName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFF181C22),
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(6.dp))
+                GuideBullet("ترتیب قدرت کارت‌ها در همه خال‌ها: آس (تک)، شاه (K)، بی‌بی (Q)، سرباز (J)، ۱۰، ۹، ۸، ۷، ۶، ۵، ۴، ۳ و ۲.")
+                GuideBullet("پیروی از خال شروع‌شده الزامی است؛ اگر از آن خال کارت دارید، باید همان را بازی کنید.")
+                GuideBullet("بریدن با حکم: فقط زمانی که از خال شروع‌شده (غیر حکم) کارتی ندارید، می‌توانید با خال حکم برش بزنید و نشان «بُریدم!» فعال شود.")
+                GuideBullet("تشخیص برنده دست: اگر کارت حکم بازی شده باشد، بالاترین حکم برنده است؛ در غیر این صورت، بالاترین کارت از خال شروع‌شده دست را می‌برد.")
             }
 
-            RuleCard(
-                title = "۱. هدف بازی و تیم‌ها",
-                body = "حکم یک بازی چهارنفره با دو تیم دونفره است. بازیکنان روبه‌روی هم (شما و شریک‌تان) یک تیم تشکیل می‌دهند. در هر راند، تیمی که زودتر ۷ دست از ۱۳ دست را ببرد برنده آن راند است."
-            )
-            RuleCard(
-                title = "۲. حاکم و پخش کارت‌ها",
-                body = "در آغاز بازی یک بازیکن به‌عنوان «حاکم» انتخاب می‌شود. ابتدا ۵ کارت به هر بازیکن داده می‌شود و حاکم با دیدن ۵ کارت اول خود، خال «حکم» را تعیین می‌کند. سپس ۸ کارت باقی‌مانده در دو نوبت چهارتایی پخش می‌شود تا هر بازیکن ۱۳ کارت کامل داشته باشد."
-            )
-            RuleCard(
-                title = "۳. ترتیب ارزش کارت‌ها",
-                body = "در تمام خال‌ها، قوی‌ترین کارت «تک (آس)» و سپس به‌ترتیب شاه (K)، بی‌بی (Q)، سرباز (J) و اعداد ۱۰ تا ۲ هستند."
-            )
-            RuleCard(
-                title = "۴. قانون بازی کردن و دنبال‌کردن خال",
-                body = "حاکم دست اول را شروع می‌کند. هر بازیکن در نوبت خود (پادساعتگرد) اگر از خال شروع‌شده کارت داشته باشد، حتماً باید همان خال را بازی کند. اگر آن خال را نداشته باشد، می‌تواند با «خال حکم» برش بزند یا هر کارت دیگری را رد دهد."
-            )
-            RuleCard(
-                title = "۵. تشخیص برنده هر دست",
-                body = "اگر حتی یک کارت از خال حکم بازی شده باشد، بالاترین کارت حکم برنده دست است. در غیر این صورت، بالاترین کارت از خال شروع‌شده دست را می‌برد. برنده هر دست، شروع‌کننده دست بعدی خواهد بود."
-            )
-
-            // Kot Scoring Card
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = EmeraldSurface.copy(alpha = 0.92f),
-                border = BorderStroke(1.2.dp, RoyalGold.copy(alpha = 0.5f))
+            // --- د) امتیازدهی (مطابق RuleEngine واقعی پروژه) ---
+            GuideSectionCard(
+                badge = "د",
+                title = "سیستم امتیازدهی",
+                icon = Icons.Rounded.EmojiEvents,
+                testTag = "rules_section_scoring"
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "۶. سیستم امتیازدهی و «کت»",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = GoldHighlight
-                    )
-                    ScoringRow("برد معمولی (حریف ۱ تا ۶ دست دارد)", "۱ امتیاز")
-                    ScoringRow("کت (تیم بازنده هیچ دستی نبرده)", "۲ امتیاز")
-                    ScoringRow("حاکم کت (تیم حاکم صفر شود)", "۳ امتیاز")
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "اگر تیم حاکم برنده شود، حاکم در دست بعد ثابت می‌ماند؛ در غیر این صورت، حاکمی به بازیکن سمت راست منتقل می‌شود.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = IvoryTextMuted
-                    )
-                }
+                ScoringRow("برد عادی (تیم بازنده ۱ تا ۶ دست دارد)", "۱ امتیاز")
+                ScoringRow("کت یا مارس (تیم حاکم ۷ - ۰ ببرد)", "۲ امتیاز")
+                ScoringRow("حاکم‌کت (تیم حاکم ۰ - ۷ ببازد)", "۳ امتیاز")
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "مطابق موتور قوانین بازی: اگر تیم حاکم برنده راند شود، حاکم در دست بعدی ثابت می‌ماند؛ در غیر این صورت، حاکمی به بازیکن بعدی منتقل می‌شود.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = IvoryTextMuted
+                )
+            }
+
+            // --- هـ) آموزش حالت‌های بازی ---
+            GuideSectionCard(
+                badge = "هـ",
+                title = "حالت‌های بازی",
+                icon = Icons.Rounded.Bluetooth,
+                testTag = "rules_section_modes"
+            ) {
+                ModeInfoRow(
+                    icon = Icons.Rounded.PlayArrow,
+                    title = "تک‌نفره (Single Player)",
+                    desc = "بازی آفلاین در برابر سه هوش مصنوعی با سطوح دشواری مختلف."
+                )
+                ModeInfoRow(
+                    icon = Icons.Rounded.Bluetooth,
+                    title = "بلوتوثی ۲ انسان + ۲ هوش مصنوعی",
+                    desc = "دو بازیکن واقعی به‌صورت محلی متصل می‌شوند و دو صندلی دیگر با هوش مصنوعی پر می‌شوند."
+                )
+                ModeInfoRow(
+                    icon = Icons.Rounded.Groups,
+                    title = "بلوتوثی ۴ بازیکن واقعی",
+                    desc = "چهار گوشی اندرویدی بدون نیاز به اینترنت و بدون هوش مصنوعی در یک اتاق حکم بازی می‌کنند."
+                )
+            }
+
+            // --- و) معرفی امکانات ---
+            GuideSectionCard(
+                badge = "و",
+                title = "امکانات و شخصی‌سازی",
+                icon = Icons.Rounded.AutoAwesome,
+                testTag = "rules_section_features"
+            ) {
+                ModeInfoRow(
+                    icon = Icons.Rounded.WorkspacePremium,
+                    title = "آواتار و پروفایل",
+                    desc = "انتخاب از میان ۶ آواتار سه‌بعدی یا بارگذاری عکس دلخواه و مشاهده آمار کامل برد، کت و حاکم‌کت."
+                )
+                ModeInfoRow(
+                    icon = Icons.Rounded.Palette,
+                    title = "طرح میز، رویه و پشت کارت",
+                    desc = "۶ طرح میز، ۵ طرح رویه کارت و ۱۲ طرح اختصاصی و ایرانی پشت کارت با ذخیره دائمی."
+                )
+                ModeInfoRow(
+                    icon = Icons.Rounded.SentimentSatisfiedAlt,
+                    title = "واکنش‌های ایموجی و تنظیمات",
+                    desc = "۱۲ استیکر سه‌بعدی در حین بازی، افکت و صدای بریدن، کنترل سرعت انیمیشن و حالت کاهش انیمیشن."
+                )
             }
         }
     }
 }
 
 @Composable
-private fun RuleCard(title: String, body: String) {
+private fun GuideSectionCard(
+    badge: String,
+    title: String,
+    icon: ImageVector,
+    testTag: String,
+    content: @Composable () -> Unit
+) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = EmeraldSurface.copy(alpha = 0.9f),
-        border = BorderStroke(0.9.dp, RoyalGold.copy(alpha = 0.25f))
+        color = EmeraldSurface.copy(alpha = 0.92f),
+        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.34f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(testTag)
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(RoyalGold),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = badge,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ObsidianGreen,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = GoldHighlight,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = GoldHighlight,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            content()
+        }
+    }
+}
+
+@Composable
+private fun GuideBullet(text: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 7.dp)
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(GoldHighlight)
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = IvoryText,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun ModeInfoRow(
+    icon: ImageVector,
+    title: String,
+    desc: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(DeepEmerald.copy(alpha = 0.86f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = GoldHighlight,
+            modifier = Modifier
+                .padding(top = 2.dp)
+                .size(20.dp)
+        )
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = GoldHighlight
+                style = MaterialTheme.typography.labelLarge,
+                color = IvoryText,
+                fontWeight = FontWeight.Bold
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = body,
-                style = MaterialTheme.typography.bodyMedium,
-                color = IvoryText
+                text = desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = IvoryTextMuted
             )
         }
     }
@@ -227,7 +384,18 @@ private fun ScoringRow(label: String, points: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = IvoryText)
-        Text(points, style = MaterialTheme.typography.labelLarge, color = GoldHighlight)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = IvoryText,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = points,
+            style = MaterialTheme.typography.labelLarge,
+            color = GoldHighlight,
+            fontWeight = FontWeight.Bold
+        )
     }
 }

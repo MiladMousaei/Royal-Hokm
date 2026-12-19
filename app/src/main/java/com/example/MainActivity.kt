@@ -7,17 +7,42 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.hokm.ui.AppScreen
+import com.example.hokm.ui.DoubleBackExitTracker
 import com.example.hokm.ui.HokmViewModel
+import com.example.ui.theme.CardBackTheme
+import com.example.ui.theme.EmeraldSurfaceElevated
+import com.example.ui.theme.GoldHighlight
+import com.example.ui.theme.RoyalGold
+import kotlinx.coroutines.launch
 import com.example.hokm.ui.components.DifficultyPickerDialog
 import com.example.hokm.ui.components.InGamePauseDialog
 import com.example.hokm.ui.components.LastTrickDialog
@@ -47,7 +72,8 @@ class MainActivity : ComponentActivity() {
             val settings by viewModel.settingsState.collectAsStateWithLifecycle()
             HokmProTheme(
                 tableTheme = TableTheme.fromName(settings.tableThemeId),
-                cardTheme = CardTheme.fromName(settings.cardThemeId)
+                cardTheme = CardTheme.fromName(settings.cardThemeId),
+                cardBackTheme = CardBackTheme.fromName(settings.cardBackThemeId)
             ) {
                 HokmRoyaleApp(viewModel = viewModel)
             }
@@ -64,6 +90,8 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
     val matchRecords by viewModel.matchRecordsState.collectAsStateWithLifecycle()
     val btStatus by viewModel.btStatusState.collectAsStateWithLifecycle()
     val btStatusDetail by viewModel.btStatusDetailState.collectAsStateWithLifecycle()
+    val btPermissionDenied by viewModel.btPermissionDeniedState.collectAsStateWithLifecycle()
+    val btEnabled by viewModel.btEnabledState.collectAsStateWithLifecycle()
     val btDevices by viewModel.btDiscoveredDevicesState.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -79,12 +107,29 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val shouldHandleBack = (uiState.currentScreen != AppScreen.MENU && uiState.currentScreen != AppScreen.SPLASH) ||
-        uiState.showDifficultySheet ||
+    val activity = LocalActivity.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val exitScope = rememberCoroutineScope()
+    val doubleBackTracker = remember { DoubleBackExitTracker() }
+
+    val hasOpenOverlay = uiState.showDifficultySheet ||
         uiState.showInGameMenu ||
         uiState.showLastTrickDialog
 
-    BackHandler(enabled = shouldHandleBack) {
+    val isOnMainMenuRoot = uiState.currentScreen == AppScreen.MENU && !hasOpenOverlay
+
+    // Reset exit timer whenever the user leaves the Main Menu root
+    LaunchedEffect(isOnMainMenuRoot) {
+        if (!isOnMainMenuRoot) {
+            doubleBackTracker.reset()
+            snackbarHostState.currentSnackbarData?.dismiss()
+        }
+    }
+
+    val shouldHandleSubScreenBack = (uiState.currentScreen != AppScreen.MENU && uiState.currentScreen != AppScreen.SPLASH) ||
+        hasOpenOverlay
+
+    BackHandler(enabled = shouldHandleSubScreenBack) {
         if (uiState.currentScreen == AppScreen.GAME &&
             !uiState.showInGameMenu &&
             !uiState.showLastTrickDialog
@@ -95,6 +140,29 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
         }
     }
 
+    // Double-back-to-exit strictly on the Main Menu root screen
+    BackHandler(enabled = isOnMainMenuRoot) {
+        when (doubleBackTracker.onBackPressed()) {
+            DoubleBackExitTracker.BackExitAction.SHOW_WARNING -> {
+                exitScope.launch {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = DoubleBackExitTracker.EXIT_WARNING_MESSAGE,
+                        duration = SnackbarDuration.Short
+                    )
+                }
+            }
+            DoubleBackExitTracker.BackExitAction.EXIT_APP -> {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                if (!uiState.isBluetoothMatch) {
+                    viewModel.btManager.disconnectAndReset()
+                }
+                activity?.finish()
+            }
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     when (uiState.currentScreen) {
         AppScreen.SPLASH -> {
             SplashScreen(onFinished = viewModel::onSplashFinished)
@@ -108,6 +176,7 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onStartSinglePlayer = { viewModel.startNewGame() },
                 onContinueSavedGame = { viewModel.continueSavedGame() },
                 onOpenBluetooth = { viewModel.openBluetoothLobby() },
+                onOpenRules = { viewModel.navigateTo(AppScreen.RULES) },
                 onPickDifficulty = { viewModel.toggleDifficultySheet(true) },
                 onOpenProfile = { viewModel.navigateTo(AppScreen.PROFILE) },
                 onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
@@ -142,7 +211,8 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 statusDetail = btStatusDetail,
                 difficulty = settings.difficulty,
                 isBluetoothSupported = viewModel.btManager.isBluetoothSupported(),
-                isBluetoothEnabled = viewModel.btManager.isBluetoothEnabled(),
+                isBluetoothEnabled = btEnabled,
+                permissionErrorMessage = btPermissionDenied,
                 discoveredDevices = btDevices,
                 remoteAvatarBitmaps = uiState.btRemoteAvatarBitmaps,
                 playerName = settings.playerName,
@@ -156,6 +226,8 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onConnectDevice = viewModel::connectToBtDevice,
                 onStartMatchAsHost = viewModel::startBluetoothMatchAsHost,
                 onRetryConnect = viewModel::retryBluetoothReconnect,
+                onRefreshBluetoothState = viewModel::refreshBluetoothState,
+                onPermissionDenied = viewModel::onBluetoothPermissionsDenied,
                 onBack = { viewModel.navigateBack() }
             )
         }
@@ -197,6 +269,8 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onTargetPointsChange = viewModel::updateTargetMatchPoints,
                 onTableThemeChange = viewModel::updateTableTheme,
                 onCardThemeChange = viewModel::updateCardTheme,
+                onCardBackThemeChange = viewModel::updateCardBackTheme,
+                onResetCardBackDefault = viewModel::resetCardBackDefault,
                 onResetAppearanceDefaults = viewModel::resetAppearanceDefaults,
                 onToggleSound = viewModel::toggleSound,
                 onToggleMusic = viewModel::toggleMusic,
@@ -257,5 +331,34 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
             state = currentGameState,
             onDismiss = { viewModel.toggleLastTrickDialog(false) }
         )
+    }
+
+    // Royal green & gold Snackbar for double-back-to-exit warning
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 84.dp)
+            .testTag("exit_snackbar_host")
+    ) { data ->
+        Snackbar(
+            shape = RoundedCornerShape(16.dp),
+            containerColor = EmeraldSurfaceElevated,
+            contentColor = GoldHighlight,
+            modifier = Modifier.border(
+                width = 1.dp,
+                color = RoyalGold.copy(alpha = 0.72f),
+                shape = RoundedCornerShape(16.dp)
+            )
+        ) {
+            androidx.compose.material3.Text(
+                text = data.visuals.message,
+                color = GoldHighlight,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("exit_snackbar_message")
+            )
+        }
+    }
     }
 }

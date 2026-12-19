@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
@@ -88,6 +89,7 @@ fun MainMenuScreen(
     onStartSinglePlayer: () -> Unit,
     onContinueSavedGame: () -> Unit,
     onOpenBluetooth: () -> Unit,
+    onOpenRules: () -> Unit = {},
     onPickDifficulty: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -370,6 +372,44 @@ fun MainMenuScreen(
                                 color = IvoryTextMuted
                             )
                         }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // 3) RULES & GUIDE / قوانین بازی و راهنما (directly beneath Bluetooth button)
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 360.dp)
+                        .height(54.dp)
+                        .testTag("menu_rules_button"),
+                    shape = RoundedCornerShape(18.dp),
+                    color = EmeraldSurface.copy(alpha = 0.92f),
+                    border = BorderStroke(1.2.dp, RoyalGold.copy(alpha = 0.52f)),
+                    shadowElevation = 4.dp,
+                    onClick = onOpenRules
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MenuBook,
+                            contentDescription = "قوانین بازی و راهنما",
+                            tint = GoldHighlight,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "قوانین بازی و راهنما",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = GoldHighlight,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
 

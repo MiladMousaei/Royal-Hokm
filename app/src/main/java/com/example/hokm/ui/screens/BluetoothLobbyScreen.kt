@@ -1,13 +1,21 @@
 package com.example.hokm.ui.screens
 
-import android.Manifest
+import android.app.Activity
 import android.bluetooth.BluetoothAdapter
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.os.Build
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.core.app.ActivityCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -71,7 +79,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
+import com.example.hokm.bluetooth.BluetoothPermissionHelper
 import com.example.hokm.bluetooth.BtConnectionStatus
 import com.example.hokm.bluetooth.BtRoomMode
 import com.example.hokm.bluetooth.BtRoomPlayer
@@ -94,16 +102,10 @@ import com.example.ui.theme.ObsidianGreen
 import com.example.ui.theme.RoyalGold
 import com.example.ui.theme.SuccessEmerald
 
-private fun requiredBluetoothPermissions(): Array<String> {
-    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        arrayOf(
-            Manifest.permission.BLUETOOTH_SCAN,
-            Manifest.permission.BLUETOOTH_CONNECT,
-            Manifest.permission.BLUETOOTH_ADVERTISE
-        )
-    } else {
-        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-    }
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable
@@ -130,61 +132,146 @@ fun BluetoothLobbyScreen(
     onConnectDevice: (DiscoveredDeviceItem) -> Unit,
     onStartMatchAsHost: () -> Unit,
     onRetryConnect: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    permissionErrorMessage: String? = null,
+    onRefreshBluetoothState: () -> Unit = {},
+    onPermissionDenied: (List<String>) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentBtEnabled by rememberUpdatedState(isBluetoothEnabled)
+    val requiredRuntimePerms = remember { BluetoothPermissionHelper.requiredRuntimePermissions() }
+
     var permissionsGranted by remember {
-        mutableStateOf(
-            requiredBluetoothPermissions().all { perm ->
-                ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
-            }
-        )
+        mutableStateOf(BluetoothPermissionHelper.hasAllLobbyPermissions(context))
     }
+    var permissionDeniedOnce by remember { mutableStateOf(false) }
+    var permanentlyDenied by remember { mutableStateOf(false) }
+    var missingDetailsText by remember { mutableStateOf<String?>(null) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun syncPermissionSnapshot() {
+        val granted = BluetoothPermissionHelper.hasAllLobbyPermissions(context)
+        permissionsGranted = granted
+        if (granted) {
+            permissionDeniedOnce = false
+            permanentlyDenied = false
+            missingDetailsText = null
+        }
+        onRefreshBluetoothState()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                syncPermissionSnapshot()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val enableBtLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        pendingAction?.invoke()
+        syncPermissionSnapshot()
+        val action = pendingAction
         pendingAction = null
+        if (action != null && BluetoothPermissionHelper.hasConnectPermission(context)) {
+            action.invoke()
+        }
     }
 
     val discoverableLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { }
+    ) {
+        syncPermissionSnapshot()
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        val allGranted = result.values.all { it }
-        permissionsGranted = allGranted
-        if (allGranted) {
+        val allRequestedGranted = BluetoothPermissionHelper.areAllRequestedGranted(
+            context = context,
+            requested = requiredRuntimePerms,
+            result = result
+        )
+        val hasAllNow = allRequestedGranted && BluetoothPermissionHelper.hasAllLobbyPermissions(context)
+        permissionsGranted = hasAllNow
+        onRefreshBluetoothState()
+
+        if (hasAllNow) {
+            permissionDeniedOnce = false
+            permanentlyDenied = false
+            missingDetailsText = null
             val action = pendingAction
             if (action != null) {
-                if (!isBluetoothEnabled) {
+                if (!currentBtEnabled && BluetoothPermissionHelper.hasConnectPermission(context)) {
                     runCatching {
                         enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                    }.onFailure {
+                        pendingAction = null
                     }
                 } else {
-                    action.invoke()
                     pendingAction = null
+                    action.invoke()
                 }
             }
         } else {
             pendingAction = null
+            permissionDeniedOnce = true
+            val missing = BluetoothPermissionHelper.missingLobbyPermissions(context)
+            missingDetailsText = BluetoothPermissionHelper.describeMissingPermissionsPersian(missing)
+            val activity = context.findActivity()
+            permanentlyDenied = activity != null && requiredRuntimePerms.any { perm ->
+                !BluetoothPermissionHelper.isGranted(context, perm) &&
+                    !ActivityCompat.shouldShowRequestPermissionRationale(activity, perm)
+            }
+            onPermissionDenied(missing)
         }
     }
 
-    fun runWithBtChecks(action: () -> Unit) {
-        if (!permissionsGranted) {
+    fun requestBluetoothPermissions() {
+        runCatching {
+            permissionLauncher.launch(requiredRuntimePerms)
+        }.onFailure {
+            permissionDeniedOnce = true
+            missingDetailsText = BluetoothPermissionHelper.describeMissingPermissionsPersian(
+                BluetoothPermissionHelper.missingLobbyPermissions(context)
+            )
+        }
+    }
+
+    fun openAppSettings() {
+        runCatching {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    fun runWithBtChecks(
+        requireScan: Boolean = false,
+        requireAdvertise: Boolean = false,
+        action: () -> Unit
+    ) {
+        val connectOk = BluetoothPermissionHelper.hasConnectPermission(context)
+        val scanOk = !requireScan || BluetoothPermissionHelper.hasScanPermission(context)
+        val advertiseOk = !requireAdvertise || BluetoothPermissionHelper.hasAdvertisePermission(context)
+        if (!connectOk || !scanOk || !advertiseOk) {
             pendingAction = action
-            permissionLauncher.launch(requiredBluetoothPermissions())
+            requestBluetoothPermissions()
             return
         }
-        if (!isBluetoothEnabled) {
+        onRefreshBluetoothState()
+        if (!currentBtEnabled) {
             pendingAction = action
             runCatching {
                 enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            }.onFailure {
+                pendingAction = null
             }
             return
         }
@@ -261,30 +348,59 @@ fun BluetoothLobbyScreen(
                 }
             }
 
-            if (!permissionsGranted) {
+            if (!permissionsGranted || !permissionErrorMessage.isNullOrBlank()) {
+                val cardText = permissionErrorMessage
+                    ?: missingDetailsText
+                    ?: if (permissionDeniedOnce) {
+                        "مجوز بلوتوث رد شد. برای جستجو و اتصال به گوشی‌های دیگر بدون خطا، لطفاً دوباره دسترسی را فعال کنید."
+                    } else {
+                        "برای جستجو و اتصال به گوشی‌های دیگر، اجازه دسترسی بلوتوث را صادر کنید."
+                    }
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = EmeraldSurfaceElevated,
-                    border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.45f))
+                    border = BorderStroke(
+                        1.dp,
+                        if (permissionDeniedOnce || !permissionErrorMessage.isNullOrBlank()) DangerRed.copy(alpha = 0.6f)
+                        else RoyalGold.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier.testTag("bt_permission_card")
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = "نیاز به دسترسی بلوتوث",
+                            text = if (permissionDeniedOnce || !permissionErrorMessage.isNullOrBlank()) {
+                                "دسترسی بلوتوث صادر نشده است"
+                            } else {
+                                "نیاز به دسترسی بلوتوث"
+                            },
                             style = MaterialTheme.typography.titleSmall,
-                            color = GoldHighlight
+                            color = if (permissionDeniedOnce || !permissionErrorMessage.isNullOrBlank()) DangerRed else GoldHighlight
                         )
                         Text(
-                            text = "برای جستجو و اتصال به گوشی‌های دیگر، اجازه دسترسی بلوتوث را صادر کنید.",
+                            text = cardText,
                             style = MaterialTheme.typography.bodySmall,
                             color = IvoryTextMuted
                         )
                         Button(
-                            onClick = { permissionLauncher.launch(requiredBluetoothPermissions()) },
+                            onClick = { requestBluetoothPermissions() },
                             colors = ButtonDefaults.buttonColors(containerColor = RoyalGold, contentColor = ObsidianGreen),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth().height(48.dp).testTag("bt_grant_permission_button")
                         ) {
-                            Text("فعال‌سازی دسترسی بلوتوث", style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                text = if (permissionDeniedOnce) "درخواست مجدد دسترسی بلوتوث" else "فعال‌سازی دسترسی بلوتوث",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                        if (permanentlyDenied) {
+                            OutlinedButton(
+                                onClick = { openAppSettings() },
+                                border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("bt_open_app_settings_button")
+                            ) {
+                                Text("باز کردن تنظیمات برنامه", color = IvoryText, style = MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                 }
@@ -302,13 +418,15 @@ fun BluetoothLobbyScreen(
                     selected = role == BtLobbyRole.HOST,
                     testTag = "bt_create_room_button",
                     onClick = {
-                        runWithBtChecks {
+                        runWithBtChecks(requireScan = false, requireAdvertise = true) {
                             onSelectHost()
-                            runCatching {
-                                val discoverableIntent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                                    putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 240)
+                            if (BluetoothPermissionHelper.hasAdvertisePermission(context)) {
+                                runCatching {
+                                    val discoverableIntent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                                        putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 240)
+                                    }
+                                    discoverableLauncher.launch(discoverableIntent)
                                 }
-                                discoverableLauncher.launch(discoverableIntent)
                             }
                         }
                     },
@@ -320,7 +438,7 @@ fun BluetoothLobbyScreen(
                     icon = Icons.Rounded.BluetoothSearching,
                     selected = role == BtLobbyRole.GUEST,
                     testTag = "bt_join_room_button",
-                    onClick = { runWithBtChecks { onSelectGuest() } },
+                    onClick = { runWithBtChecks(requireScan = true) { onSelectGuest() } },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -367,11 +485,13 @@ fun BluetoothLobbyScreen(
                         // Make discoverable again helper
                         OutlinedButton(
                             onClick = {
-                                runCatching {
-                                    val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                                        putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 240)
+                                runWithBtChecks(requireAdvertise = true) {
+                                    runCatching {
+                                        val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+                                            putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 240)
+                                        }
+                                        discoverableLauncher.launch(intent)
                                     }
-                                    discoverableLauncher.launch(intent)
                                 }
                             },
                             border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.4f)),
@@ -414,7 +534,7 @@ fun BluetoothLobbyScreen(
                         val canStart = effectiveRoomState.canStartMatch
                         val remaining = (effectiveRoomState.capacity - effectiveRoomState.connectedHumanCount).coerceAtLeast(0)
                         Button(
-                            onClick = onStartMatchAsHost,
+                            onClick = { runWithBtChecks { onStartMatchAsHost() } },
                             enabled = canStart,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = RoyalGold,
@@ -484,7 +604,7 @@ fun BluetoothLobbyScreen(
                                     color = GoldHighlight
                                 )
                                 OutlinedButton(
-                                    onClick = { runWithBtChecks { onSelectGuest() } },
+                                    onClick = { runWithBtChecks(requireScan = true) { onSelectGuest() } },
                                     border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.4f)),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier.height(48.dp).testTag("bt_rescan_button")
@@ -524,7 +644,7 @@ fun BluetoothLobbyScreen(
                                         shape = RoundedCornerShape(14.dp),
                                         color = DeepEmerald,
                                         border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.3f)),
-                                        onClick = { onConnectDevice(device) }
+                                        onClick = { runWithBtChecks { onConnectDevice(device) } }
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -555,7 +675,7 @@ fun BluetoothLobbyScreen(
 
             if (status == BtConnectionStatus.DISCONNECTED && role != BtLobbyRole.NONE) {
                 OutlinedButton(
-                    onClick = onRetryConnect,
+                    onClick = { runWithBtChecks { onRetryConnect() } },
                     border = BorderStroke(1.dp, RoyalGold),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("bt_retry_button")

@@ -44,12 +44,14 @@ val HokmShapes = Shapes(
 fun HokmProTheme(
     tableTheme: TableTheme = TableTheme.EMERALD_VELVET,
     cardTheme: CardTheme = CardTheme.CLASSIC_STANDARD,
+    cardBackTheme: CardBackTheme = CardBackTheme.DEFAULT,
     content: @Composable () -> Unit
 ) {
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Rtl,
         LocalTableTheme provides tableTheme,
-        LocalCardTheme provides cardTheme
+        LocalCardTheme provides cardTheme,
+        LocalCardBackTheme provides cardBackTheme
     ) {
         MaterialTheme(
             colorScheme = HokmDarkColorScheme,

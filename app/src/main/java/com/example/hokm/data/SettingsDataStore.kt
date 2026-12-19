@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.hokm.engine.Difficulty
 import com.example.hokm.engine.ScoreManager
+import com.example.ui.theme.CardBackTheme
 import com.example.ui.theme.CardTheme
 import com.example.ui.theme.TableTheme
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +30,7 @@ data class AppSettings(
     val targetMatchPoints: Int = ScoreManager.DEFAULT_TARGET_MATCH_POINTS,
     val tableThemeId: String = TableTheme.EMERALD_VELVET.name,
     val cardThemeId: String = CardTheme.CLASSIC_STANDARD.name,
+    val cardBackThemeId: String = CardBackTheme.DEFAULT.name,
     val soundEnabled: Boolean = true,
     val musicEnabled: Boolean = true,
     val singleTapPlay: Boolean = false,
@@ -56,6 +58,7 @@ class SettingsDataStore(private val context: Context) {
         val TARGET_POINTS = intPreferencesKey("target_match_points")
         val TABLE_THEME = stringPreferencesKey("table_theme_id")
         val CARD_THEME = stringPreferencesKey("card_theme_id")
+        val CARD_BACK_THEME = stringPreferencesKey("card_back_theme_id")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val MUSIC_ENABLED = booleanPreferencesKey("music_enabled")
         val SINGLE_TAP_PLAY = booleanPreferencesKey("single_tap_play")
@@ -76,6 +79,7 @@ class SettingsDataStore(private val context: Context) {
             targetMatchPoints = prefs[Keys.TARGET_POINTS] ?: ScoreManager.DEFAULT_TARGET_MATCH_POINTS,
             tableThemeId = prefs[Keys.TABLE_THEME] ?: TableTheme.EMERALD_VELVET.name,
             cardThemeId = prefs[Keys.CARD_THEME] ?: CardTheme.CLASSIC_STANDARD.name,
+            cardBackThemeId = prefs[Keys.CARD_BACK_THEME] ?: CardBackTheme.DEFAULT.name,
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
             musicEnabled = prefs[Keys.MUSIC_ENABLED] ?: true,
             singleTapPlay = prefs[Keys.SINGLE_TAP_PLAY] ?: false,
@@ -122,10 +126,15 @@ class SettingsDataStore(private val context: Context) {
         context.hokmSettingsDataStore.edit { it[Keys.CARD_THEME] = theme.name }
     }
 
+    suspend fun updateCardBackTheme(theme: CardBackTheme) {
+        context.hokmSettingsDataStore.edit { it[Keys.CARD_BACK_THEME] = theme.name }
+    }
+
     suspend fun resetAppearanceDefaults() {
         context.hokmSettingsDataStore.edit {
             it[Keys.TABLE_THEME] = TableTheme.EMERALD_VELVET.name
             it[Keys.CARD_THEME] = CardTheme.CLASSIC_STANDARD.name
+            it[Keys.CARD_BACK_THEME] = CardBackTheme.DEFAULT.name
         }
     }
 

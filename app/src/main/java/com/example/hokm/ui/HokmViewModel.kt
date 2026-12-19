@@ -47,6 +47,7 @@ import com.example.hokm.engine.Suit
 import com.example.hokm.engine.Team
 import com.example.hokm.engine.TrumpCutDetector
 import com.example.hokm.engine.TrumpCutEvent
+import com.example.ui.theme.CardBackTheme
 import com.example.ui.theme.CardTheme
 import com.example.ui.theme.TableTheme
 import kotlinx.coroutines.Dispatchers
@@ -138,6 +139,8 @@ class HokmViewModel(
 
     val btStatusState: StateFlow<BtConnectionStatus> = btManager.status
     val btStatusDetailState: StateFlow<String> = btManager.statusDetail
+    val btPermissionDeniedState: StateFlow<String?> = btManager.permissionDeniedMessage
+    val btEnabledState: StateFlow<Boolean> = btManager.isBluetoothEnabledState
     val btDiscoveredDevicesState: StateFlow<List<DiscoveredDeviceItem>> = btManager.discoveredDevices
     val btPeerNameState: StateFlow<String?> = btManager.peerDeviceName
 
@@ -722,7 +725,17 @@ class HokmViewModel(
     // --- Bluetooth Lobby Actions ---
     fun openBluetoothLobby() {
         audioManager.playTap()
+        btManager.refreshState()
         _uiState.update { it.copy(currentScreen = AppScreen.BLUETOOTH_LOBBY, showInGameMenu = false) }
+    }
+
+    fun refreshBluetoothState() {
+        btManager.refreshState()
+    }
+
+    fun onBluetoothPermissionsDenied(missingPermissions: List<String>) {
+        btManager.reportPermissionDenied(missingPermissions)
+        showToast("برای اتصال بلوتوثی، لطفاً مجوزهای لازم را صادر کنید")
     }
 
     fun selectBtRoomMode(mode: BtRoomMode) {
@@ -739,8 +752,14 @@ class HokmViewModel(
             )
         }
         if (_uiState.value.btRole == BtLobbyRole.HOST) {
-            btManager.startHostRoom(maxClients = mode.maxRemoteClients)
-            rebuildAndBroadcastRoomState()
+            if (!btManager.hasConnectPermission()) {
+                btManager.reportPermissionDenied()
+                showToast("برای ایجاد اتاق بلوتوثی، اجازه دسترسی را صادر کنید")
+                return
+            }
+            if (btManager.startHostRoom(maxClients = mode.maxRemoteClients)) {
+                rebuildAndBroadcastRoomState()
+            }
         }
     }
 
@@ -753,6 +772,15 @@ class HokmViewModel(
 
     fun selectBtRoleHost() {
         audioManager.playTap()
+        if (!btManager.hasConnectPermission()) {
+            btManager.reportPermissionDenied()
+            showToast("برای ایجاد اتاق بلوتوثی، دسترسی بلوتوث را صادر کنید")
+            return
+        }
+        if (!btManager.isBluetoothEnabled()) {
+            showToast("بلوتوث خاموش است — ابتدا آن را فعال کنید")
+            return
+        }
         btClientToSeat.clear()
         btSeatToClient.clear()
         btSeatMeta.clear()
@@ -763,12 +791,22 @@ class HokmViewModel(
                 btRemoteAvatarBitmaps = emptyMap()
             )
         }
-        btManager.startHostRoom(maxClients = mode.maxRemoteClients)
-        rebuildAndBroadcastRoomState()
+        if (btManager.startHostRoom(maxClients = mode.maxRemoteClients)) {
+            rebuildAndBroadcastRoomState()
+        }
     }
 
     fun selectBtRoleGuest() {
         audioManager.playTap()
+        if (!btManager.hasConnectPermission() || !btManager.hasScanPermission()) {
+            btManager.reportPermissionDenied()
+            showToast("برای جستجوی اتاق، دسترسی‌های بلوتوث را صادر کنید")
+            return
+        }
+        if (!btManager.isBluetoothEnabled()) {
+            showToast("بلوتوث خاموش است — ابتدا آن را فعال کنید")
+            return
+        }
         btClientToSeat.clear()
         btSeatToClient.clear()
         btSeatMeta.clear()
@@ -784,12 +822,26 @@ class HokmViewModel(
 
     fun connectToBtDevice(item: DiscoveredDeviceItem) {
         audioManager.playTap()
+        if (!btManager.hasConnectPermission()) {
+            btManager.reportPermissionDenied()
+            showToast("برای اتصال به دستگاه، دسترسی بلوتوث را صادر کنید")
+            return
+        }
+        if (!btManager.isBluetoothEnabled()) {
+            showToast("بلوتوث خاموش است — ابتدا آن را فعال کنید")
+            return
+        }
         btManager.connectToDevice(item.address, item.name)
     }
 
     fun startBluetoothMatchAsHost() {
         val ui = _uiState.value
         if (ui.btRole != BtLobbyRole.HOST) return
+        if (!btManager.hasConnectPermission()) {
+            btManager.reportPermissionDenied()
+            showToast("برای شروع بازی بلوتوثی، دسترسی بلوتوث لازم است")
+            return
+        }
         val roomState = ui.btRoomState
         if (roomState == null || !roomState.canStartMatch) {
             showToast("تا تکمیل تمام بازیکنان (${ui.btRoomMode.capacity} نفر) امکان شروع بازی وجود ندارد")
@@ -871,6 +923,15 @@ class HokmViewModel(
 
     fun retryBluetoothReconnect() {
         audioManager.playTap()
+        if (!btManager.hasConnectPermission()) {
+            btManager.reportPermissionDenied()
+            showToast("برای اتصال مجدد، دسترسی بلوتوث را فعال کنید")
+            return
+        }
+        if (!btManager.isBluetoothEnabled()) {
+            showToast("بلوتوث خاموش است — ابتدا آن را فعال کنید")
+            return
+        }
         btManager.attemptReconnect(isHost = _uiState.value.btRole == BtLobbyRole.HOST)
     }
 
@@ -904,6 +965,7 @@ class HokmViewModel(
 
     fun onAppForeground() {
         audioManager.onForeground()
+        btManager.refreshState()
     }
 
     fun onAppBackground() {
@@ -1481,6 +1543,19 @@ class HokmViewModel(
     fun updateCardTheme(theme: CardTheme) {
         audioManager.playTap()
         viewModelScope.launch { settingsStore.updateCardTheme(theme) }
+    }
+
+    fun updateCardBackTheme(theme: CardBackTheme) {
+        audioManager.playTap()
+        viewModelScope.launch { settingsStore.updateCardBackTheme(theme) }
+    }
+
+    fun resetCardBackDefault() {
+        audioManager.playTap()
+        viewModelScope.launch {
+            settingsStore.updateCardBackTheme(CardBackTheme.DEFAULT)
+            showToast("طرح پشت کارت به حالت پیش‌فرض بازگشت")
+        }
     }
 
     fun resetAppearanceDefaults() {

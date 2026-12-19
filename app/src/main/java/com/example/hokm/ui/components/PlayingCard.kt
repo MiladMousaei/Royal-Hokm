@@ -47,9 +47,13 @@ import com.example.hokm.engine.Card
 import com.example.hokm.engine.Rank
 import com.example.hokm.engine.Suit
 import com.example.hokm.engine.persianDescription
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import com.example.ui.theme.CardBackTheme
 import com.example.ui.theme.CardTheme
 import com.example.ui.theme.GoldDeep
 import com.example.ui.theme.GoldHighlight
+import com.example.ui.theme.LocalCardBackTheme
 import com.example.ui.theme.LocalCardTheme
 import com.example.ui.theme.PlayfairDisplayFontFamily
 import com.example.ui.theme.RoyalGold
@@ -448,10 +452,13 @@ fun PlayingCardBack(
     modifier: Modifier = Modifier,
     elevation: Dp = 4.dp,
     borderColor: Color? = null,
-    overrideTheme: CardTheme? = null
+    overrideTheme: CardTheme? = null,
+    overrideBackTheme: CardBackTheme? = null
 ) {
-    val theme = overrideTheme ?: LocalCardTheme.current
+    val backTheme = overrideBackTheme ?: LocalCardBackTheme.current
     val shape = RoundedCornerShape(7.dp)
+    val effectiveBorder = borderColor ?: backTheme.borderColor.copy(alpha = 0.85f)
+
     Surface(
         modifier = modifier
             .aspectRatio(CARD_ASPECT_RATIO)
@@ -462,28 +469,171 @@ fun PlayingCardBack(
                 spotColor = Color.Black.copy(alpha = 0.7f)
             ),
         shape = shape,
-        color = Color(0xFF0A2A1E),
-        border = BorderStroke(1.1.dp, borderColor ?: theme.backBorderColor.copy(alpha = 0.72f))
+        color = backTheme.baseColor,
+        border = BorderStroke(1.2.dp, effectiveBorder)
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Image(
-                painter = painterResource(id = R.drawable.img_card_back),
-                contentDescription = "پشت کارت",
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        scaleX = 1.03f
-                        scaleY = 1.03f
-                    }
-            )
-            if (theme.backTintOverlay != Color.Transparent) {
-                Box(
+        if (backTheme.isOfficialLogo) {
+            OfficialLogoCardBackContent(backTheme = backTheme)
+        } else {
+            val resId = cardBackDrawableRes(backTheme)
+            Box(modifier = Modifier.fillMaxSize()) {
+                Image(
+                    painter = painterResource(id = resId),
+                    contentDescription = "پشت کارت: ${backTheme.persianName}",
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(theme.backTintOverlay)
+                        .graphicsLayer {
+                            scaleX = 1.02f
+                            scaleY = 1.02f
+                        }
                 )
+                // Consistent subtle inner gold rim uniting all 12 card backs
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val inset = size.minDimension * 0.045f
+                    drawRoundRect(
+                        color = backTheme.borderColor.copy(alpha = 0.38f),
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                        cornerRadius = CornerRadius(inset * 1.1f, inset * 1.1f),
+                        style = Stroke(width = (size.minDimension * 0.012f).coerceAtLeast(0.8f))
+                    )
+                }
             }
         }
     }
+}
+
+/**
+ * Official HOKM ROYALE logo card back:
+ * Preserves the exact original logo asset colors, text, and 1:1 aspect ratio,
+ * centered inside a symmetrical royal emerald & gold filigree border.
+ */
+@Composable
+private fun OfficialLogoCardBackContent(backTheme: CardBackTheme) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF0E4420),
+                        backTheme.baseColor,
+                        Color(0xFF031406)
+                    )
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val gold = backTheme.borderColor
+            val goldBright = backTheme.innerAccent
+            val strokeW = (w * 0.014f).coerceAtLeast(0.8f)
+
+            // Subtle diagonal diamond filigree background
+            val step = w / 5f
+            var y = -h
+            while (y < h * 2f) {
+                drawLine(
+                    color = gold.copy(alpha = 0.14f),
+                    start = Offset(0f, y),
+                    end = Offset(w, y + w * 1.3f),
+                    strokeWidth = strokeW * 0.7f
+                )
+                drawLine(
+                    color = gold.copy(alpha = 0.14f),
+                    start = Offset(w, y),
+                    end = Offset(0f, y + w * 1.3f),
+                    strokeWidth = strokeW * 0.7f
+                )
+                y += step
+            }
+
+            // Outer double royal frame
+            val outerInset = w * 0.055f
+            val innerInset = w * 0.10f
+            drawRoundRect(
+                color = gold.copy(alpha = 0.85f),
+                topLeft = Offset(outerInset, outerInset),
+                size = Size(w - outerInset * 2f, h - outerInset * 2f),
+                cornerRadius = CornerRadius(w * 0.06f, w * 0.06f),
+                style = Stroke(width = strokeW * 1.25f)
+            )
+            drawRoundRect(
+                color = goldBright.copy(alpha = 0.45f),
+                topLeft = Offset(innerInset, innerInset),
+                size = Size(w - innerInset * 2f, h - innerInset * 2f),
+                cornerRadius = CornerRadius(w * 0.045f, w * 0.045f),
+                style = Stroke(width = strokeW * 0.8f)
+            )
+
+            // Symmetrical top & bottom crown-diamond accents
+            val r = w * 0.032f
+            val corners = listOf(
+                Offset(innerInset + r * 1.1f, innerInset + r * 1.1f),
+                Offset(w - innerInset - r * 1.1f, innerInset + r * 1.1f),
+                Offset(innerInset + r * 1.1f, h - innerInset - r * 1.1f),
+                Offset(w - innerInset - r * 1.1f, h - innerInset - r * 1.1f)
+            )
+            corners.forEach { pt ->
+                drawCircle(color = goldBright.copy(alpha = 0.78f), radius = r * 0.55f, center = pt)
+                drawCircle(
+                    color = gold.copy(alpha = 0.5f),
+                    radius = r,
+                    center = pt,
+                    style = Stroke(width = strokeW * 0.7f)
+                )
+            }
+
+            // Subtle halo ring behind centered official logo
+            val logoCenter = Offset(w / 2f, h / 2f)
+            drawCircle(
+                color = gold.copy(alpha = 0.16f),
+                radius = w * 0.43f,
+                center = logoCenter
+            )
+            drawCircle(
+                color = goldBright.copy(alpha = 0.55f),
+                radius = w * 0.415f,
+                center = logoCenter,
+                style = Stroke(width = strokeW * 0.9f)
+            )
+        }
+
+        // Exact unmodified official HOKM ROYALE logo preserving original 1:1 aspect ratio
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = Color(0xFF062608),
+            border = BorderStroke(0.9.dp, backTheme.innerAccent.copy(alpha = 0.75f)),
+            modifier = Modifier
+                .fillMaxWidth(0.76f)
+                .aspectRatio(1f)
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.img_hokm_royale_logo),
+                contentDescription = "پشت کارت: لوگوی رسمی HOKM ROYALE",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(10.dp))
+            )
+        }
+    }
+}
+
+private fun cardBackDrawableRes(theme: CardBackTheme): Int = when (theme) {
+    CardBackTheme.HOKM_ROYALE_OFFICIAL -> R.drawable.img_hokm_royale_logo
+    CardBackTheme.ROYAL_EMERALD_GOLD -> R.drawable.img_card_back
+    CardBackTheme.LUXURY_BLACK_GOLD -> R.drawable.img_back_black_gold
+    CardBackTheme.DIAMOND_GEOMETRIC -> R.drawable.img_back_diamond
+    CardBackTheme.ACHAEMENID_COLUMNS -> R.drawable.img_back_achaemenid
+    CardBackTheme.PERSEPOLIS_RELIEF -> R.drawable.img_back_persepolis
+    CardBackTheme.PERSIAN_ISLIMI -> R.drawable.img_back_islimi
+    CardBackTheme.PERSIAN_TILEWORK -> R.drawable.img_back_tilework
+    CardBackTheme.PERSIAN_CARPET -> R.drawable.img_back_carpet
+    CardBackTheme.PERSIAN_MINIATURE -> R.drawable.img_back_miniature
+    CardBackTheme.PERSIAN_GHALAMZANI -> R.drawable.img_back_ghalamzani
+    CardBackTheme.PERSIAN_STUCCO -> R.drawable.img_back_stucco
 }

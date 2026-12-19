@@ -294,6 +294,44 @@ class HokmAppIntegrationTest {
     }
 
     @Test
+    fun `bluetooth lobby displays clear Persian permission error and retry button when denied`() {
+        composeRule.setContent {
+            HokmProTheme {
+                BluetoothLobbyScreen(
+                    role = BtLobbyRole.NONE,
+                    roomMode = BtRoomMode.TWO_PLAYER_AI,
+                    roomName = "اتاق تست",
+                    roomState = null,
+                    status = BtConnectionStatus.IDLE,
+                    statusDetail = "منتظر دسترسی",
+                    difficulty = Difficulty.MEDIUM,
+                    isBluetoothSupported = true,
+                    isBluetoothEnabled = false,
+                    permissionErrorMessage = "برای اتصال و بازی بلوتوثی در اندروید ۱۲ و بالاتر، دسترسی‌های لازم را صادر کنید.",
+                    discoveredDevices = emptyList(),
+                    remoteAvatarBitmaps = emptyMap(),
+                    playerName = "میلاد",
+                    playerAvatarId = 0,
+                    playerCustomAvatarPath = null,
+                    onSelectRoomMode = {},
+                    onRoomNameChanged = {},
+                    onSelectHost = {},
+                    onSelectGuest = {},
+                    onSelectDifficulty = {},
+                    onConnectDevice = {},
+                    onStartMatchAsHost = {},
+                    onRetryConnect = {},
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("bt_permission_card").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("bt_grant_permission_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("دسترسی بلوتوث صادر نشده است").assertIsDisplayed()
+    }
+
+    @Test
     fun `settings screen shows exact 6 table themes and 5 card themes`() {
         assertEquals(6, TableTheme.entries.size)
         assertEquals(5, CardTheme.entries.size)
