@@ -226,6 +226,7 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onConnectDevice = viewModel::connectToBtDevice,
                 onStartMatchAsHost = viewModel::startBluetoothMatchAsHost,
                 onRetryConnect = viewModel::retryBluetoothReconnect,
+                onCheckBluetoothEnabled = { viewModel.btManager.isBluetoothEnabled() },
                 onRefreshBluetoothState = viewModel::refreshBluetoothState,
                 onPermissionDenied = viewModel::onBluetoothPermissionsDenied,
                 onBack = { viewModel.navigateBack() }

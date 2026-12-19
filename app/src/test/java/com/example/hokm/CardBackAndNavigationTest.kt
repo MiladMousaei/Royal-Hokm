@@ -111,7 +111,10 @@ class CardBackAndNavigationTest {
         val musicId = res.getIdentifier("bg_music_persian_royal", "raw", pkg)
         assertEquals(R.raw.bg_music_persian_royal, musicId)
         val rawLength = res.openRawResource(musicId).use { it.readBytes().size }
-        assertTrue("Background music OGG file must be substantial (>500KB), got $rawLength", rawLength > 500_000)
+        assertTrue(
+            "Trimmed background music OGG file must be lightweight and substantial (250KB..1MB), got $rawLength",
+            rawLength in 250_000..1_000_000
+        )
     }
 
     @Test

@@ -249,9 +249,32 @@ class BluetoothPermissionCompatibilityTest {
             PackageManager.PackageInfoFlags.of(PackageManager.GET_PERMISSIONS.toLong())
         )
         val declared = pkgInfo.requestedPermissions?.toSet().orEmpty()
+        assertTrue("Missing BLUETOOTH on API 36", Manifest.permission.BLUETOOTH in declared)
+        assertTrue("Missing BLUETOOTH_ADMIN on API 36", Manifest.permission.BLUETOOTH_ADMIN in declared)
         assertTrue("Missing BLUETOOTH_SCAN on API 36", Manifest.permission.BLUETOOTH_SCAN in declared)
         assertTrue("Missing BLUETOOTH_CONNECT on API 36", Manifest.permission.BLUETOOTH_CONNECT in declared)
         assertTrue("Missing BLUETOOTH_ADVERTISE on API 36", Manifest.permission.BLUETOOTH_ADVERTISE in declared)
+    }
+
+    @Test
+    fun `describeSecurityExceptionPersian identifies exact denied permission when missing list is empty`() {
+        val btMsg = BluetoothPermissionHelper.describeSecurityExceptionPersian(
+            SecurityException("UID 10243 lacks permission android.permission.BLUETOOTH"),
+            emptyList()
+        )
+        assertTrue(btMsg.contains("BLUETOOTH"))
+
+        val locMsg = BluetoothPermissionHelper.describeSecurityExceptionPersian(
+            SecurityException("Need ACCESS_FINE_LOCATION permission for discovery"),
+            emptyList()
+        )
+        assertTrue(locMsg.contains("Location") || locMsg.contains("موقعیت"))
+
+        val scanMsg = BluetoothPermissionHelper.describeSecurityExceptionPersian(
+            SecurityException("Need android.permission.BLUETOOTH_SCAN permission"),
+            emptyList()
+        )
+        assertTrue(scanMsg.contains("BLUETOOTH_SCAN"))
     }
 
     @Test

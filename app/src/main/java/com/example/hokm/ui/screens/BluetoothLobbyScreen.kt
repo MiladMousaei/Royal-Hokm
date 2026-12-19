@@ -134,12 +134,13 @@ fun BluetoothLobbyScreen(
     onRetryConnect: () -> Unit,
     onBack: () -> Unit,
     permissionErrorMessage: String? = null,
+    onCheckBluetoothEnabled: () -> Boolean = { isBluetoothEnabled },
     onRefreshBluetoothState: () -> Unit = {},
     onPermissionDenied: (List<String>) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val currentBtEnabled by rememberUpdatedState(isBluetoothEnabled)
+    val checkBtEnabledLive by rememberUpdatedState(onCheckBluetoothEnabled)
     val requiredRuntimePerms = remember { BluetoothPermissionHelper.requiredRuntimePermissions() }
 
     var permissionsGranted by remember {
@@ -149,6 +150,7 @@ fun BluetoothLobbyScreen(
     var permanentlyDenied by remember { mutableStateOf(false) }
     var missingDetailsText by remember { mutableStateOf<String?>(null) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingRequiresScan by remember { mutableStateOf(false) }
 
     fun syncPermissionSnapshot() {
         val granted = BluetoothPermissionHelper.hasAllLobbyPermissions(context)
@@ -173,11 +175,12 @@ fun BluetoothLobbyScreen(
 
     val enableBtLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) {
+    ) { result ->
         syncPermissionSnapshot()
         val action = pendingAction
         pendingAction = null
-        if (action != null && BluetoothPermissionHelper.hasConnectPermission(context)) {
+        val enabledAfterDialog = result.resultCode == Activity.RESULT_OK || checkBtEnabledLive()
+        if (action != null && enabledAfterDialog && BluetoothPermissionHelper.hasConnectPermission(context)) {
             action.invoke()
         }
     }
@@ -197,16 +200,22 @@ fun BluetoothLobbyScreen(
             result = result
         )
         val hasAllNow = allRequestedGranted && BluetoothPermissionHelper.hasAllLobbyPermissions(context)
+        val canProceedWithPending = BluetoothPermissionHelper.hasConnectPermission(context) &&
+            (!pendingRequiresScan || BluetoothPermissionHelper.hasScanPermission(context))
         permissionsGranted = hasAllNow
         onRefreshBluetoothState()
 
-        if (hasAllNow) {
-            permissionDeniedOnce = false
-            permanentlyDenied = false
-            missingDetailsText = null
-            val action = pendingAction
+        val action = pendingAction
+        if (hasAllNow || (action != null && canProceedWithPending)) {
+            if (hasAllNow) {
+                permissionDeniedOnce = false
+                permanentlyDenied = false
+                missingDetailsText = null
+            }
             if (action != null) {
-                if (!currentBtEnabled && BluetoothPermissionHelper.hasConnectPermission(context)) {
+                pendingRequiresScan = false
+                val liveEnabled = checkBtEnabledLive()
+                if (!liveEnabled && BluetoothPermissionHelper.hasConnectPermission(context)) {
                     runCatching {
                         enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
                     }.onFailure {
@@ -219,6 +228,7 @@ fun BluetoothLobbyScreen(
             }
         } else {
             pendingAction = null
+            pendingRequiresScan = false
             permissionDeniedOnce = true
             val missing = BluetoothPermissionHelper.missingLobbyPermissions(context)
             missingDetailsText = BluetoothPermissionHelper.describeMissingPermissionsPersian(missing)
@@ -262,16 +272,19 @@ fun BluetoothLobbyScreen(
         val advertiseOk = !requireAdvertise || BluetoothPermissionHelper.hasAdvertisePermission(context)
         if (!connectOk || !scanOk || !advertiseOk) {
             pendingAction = action
+            pendingRequiresScan = requireScan
             requestBluetoothPermissions()
             return
         }
         onRefreshBluetoothState()
-        if (!currentBtEnabled) {
+        if (!checkBtEnabledLive()) {
             pendingAction = action
+            pendingRequiresScan = requireScan
             runCatching {
                 enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
             }.onFailure {
                 pendingAction = null
+                pendingRequiresScan = false
             }
             return
         }
@@ -392,7 +405,7 @@ fun BluetoothLobbyScreen(
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
-                        if (permanentlyDenied) {
+                        if (permanentlyDenied || !permissionErrorMessage.isNullOrBlank()) {
                             OutlinedButton(
                                 onClick = { openAppSettings() },
                                 border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.55f)),

@@ -7,13 +7,9 @@
         android:name="android.hardware.bluetooth"
         android:required="false" />
 
-    <!-- Legacy Bluetooth permissions (Android 11 and below) -->
-    <uses-permission
-        android:name="android.permission.BLUETOOTH"
-        android:maxSdkVersion="30" />
-    <uses-permission
-        android:name="android.permission.BLUETOOTH_ADMIN"
-        android:maxSdkVersion="30" />
+    <!-- Bluetooth Classic install-time permissions (kept without maxSdkVersion for OEM Android 12+ stacks that still check them) -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission
         android:name="android.permission.ACCESS_COARSE_LOCATION"
         android:maxSdkVersion="30" />

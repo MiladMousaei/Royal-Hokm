@@ -249,4 +249,36 @@ object BluetoothPermissionHelper {
             "برای جستجو و اتصال بلوتوثی در اندروید ۱۱ و پایین‌تر، دسترسی‌های زیر لازم است:\n${labels.joinToString("، ")}"
         }
     }
+
+    /**
+     * Produces a clear, actionable Persian message for an OS-level [SecurityException],
+     * identifying the specific permission/requirement when Android reports all lobby perms granted.
+     */
+    fun describeSecurityExceptionPersian(
+        throwable: Throwable?,
+        missing: List<String>,
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): String {
+        if (missing.isNotEmpty()) {
+            return describeMissingPermissionsPersian(missing, sdkInt)
+        }
+        val raw = throwable?.message?.lowercase().orEmpty()
+        val detail = when {
+            raw.contains("access_fine_location") || raw.contains("access_coarse_location") || raw.contains("location") ->
+                "مجوز موقعیت مکانی (Location) یا روشن بودن GPS"
+            raw.contains("bluetooth_scan") ->
+                "مجوز جستجوی دستگاه‌های نزدیک (BLUETOOTH_SCAN)"
+            raw.contains("bluetooth_advertise") ->
+                "مجوز قابل شناسایی شدن گوشی (BLUETOOTH_ADVERTISE)"
+            raw.contains("bluetooth_connect") ->
+                "مجوز اتصال به دستگاه‌های نزدیک (BLUETOOTH_CONNECT)"
+            raw.contains("android.permission.bluetooth_admin") ->
+                "مجوز مدیریت بلوتوث (BLUETOOTH_ADMIN)"
+            raw.contains("android.permission.bluetooth") ->
+                "مجوز پایه بلوتوث (BLUETOOTH)"
+            else ->
+                "مجوز «دستگاه‌های نزدیک / بلوتوث»"
+        }
+        return "سیستم‌عامل اجازه $detail را رد کرد. لطفاً در تنظیمات برنامه مجوزهای بلوتوث / دستگاه‌های نزدیک را بررسی و فعال کنید."
+    }
 }

@@ -130,6 +130,12 @@ class BluetoothClassicManager(
     @Volatile
     private var isRoomActive = false
 
+    @Volatile
+    private var lastErrorWasSecurityException = false
+
+    @Volatile
+    private var lastPermissionErrorText: String? = null
+
     private val stateChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
@@ -208,13 +214,51 @@ class BluetoothClassicManager(
     fun hasAllLobbyPermissions(): Boolean = BluetoothPermissionHelper.hasAllLobbyPermissions(context)
 
     fun refreshState() {
-        if (BluetoothPermissionHelper.hasAllLobbyPermissions(context)) {
-            _permissionDeniedMessage.value = null
+        val prevSecurityErr = lastErrorWasSecurityException
+        var freshSecurityErr = false
+        val bt = adapter
+        val enabledNow = if (bt == null || !BluetoothPermissionHelper.hasBluetoothStatePermission(context)) {
+            false
+        } else {
+            try {
+                @SuppressLint("MissingPermission")
+                val enabled = bt.isEnabled
+                enabled
+            } catch (sec: SecurityException) {
+                freshSecurityErr = true
+                reportSecurityException(sec)
+                false
+            } catch (_: Throwable) {
+                try {
+                    @SuppressLint("MissingPermission")
+                    val onState = bt.state == BluetoothAdapter.STATE_ON
+                    onState
+                } catch (sec: SecurityException) {
+                    freshSecurityErr = true
+                    reportSecurityException(sec)
+                    false
+                } catch (_: Throwable) {
+                    false
+                }
+            }
         }
-        _isBluetoothEnabledState.value = isBluetoothEnabled()
+        _isBluetoothEnabledState.value = enabledNow
+
+        if (!freshSecurityErr && !prevSecurityErr && BluetoothPermissionHelper.hasAllLobbyPermissions(context)) {
+            val staleText = lastPermissionErrorText
+            _permissionDeniedMessage.value = null
+            lastPermissionErrorText = null
+            if (staleText != null && _statusDetail.value == staleText &&
+                (_status.value == BtConnectionStatus.IDLE || _status.value == BtConnectionStatus.DISCONNECTED)
+            ) {
+                _statusDetail.value = ""
+            }
+        }
     }
 
     fun clearPermissionError() {
+        lastErrorWasSecurityException = false
+        lastPermissionErrorText = null
         _permissionDeniedMessage.value = null
     }
 
@@ -224,6 +268,8 @@ class BluetoothClassicManager(
 
     private fun reportMissingPermissions(missing: List<String>) {
         val message = BluetoothPermissionHelper.describeMissingPermissionsPersian(missing)
+        lastErrorWasSecurityException = false
+        lastPermissionErrorText = message
         _permissionDeniedMessage.value = message
         if (_status.value != BtConnectionStatus.CONNECTED && _status.value != BtConnectionStatus.IN_GAME) {
             _statusDetail.value = message
@@ -232,11 +278,9 @@ class BluetoothClassicManager(
 
     private fun reportSecurityException(err: Throwable) {
         val missing = BluetoothPermissionHelper.missingLobbyPermissions(context)
-        val message = if (missing.isNotEmpty()) {
-            BluetoothPermissionHelper.describeMissingPermissionsPersian(missing)
-        } else {
-            "دسترسی بلوتوث توسط سیستم‌عامل رد شد. لطفاً مجوز بلوتوث را در تنظیمات برنامه بررسی و فعال کنید."
-        }
+        val message = BluetoothPermissionHelper.describeSecurityExceptionPersian(err, missing)
+        lastErrorWasSecurityException = true
+        lastPermissionErrorText = message
         _permissionDeniedMessage.value = message
         if (_status.value != BtConnectionStatus.CONNECTED && _status.value != BtConnectionStatus.IN_GAME) {
             _statusDetail.value = message
@@ -269,8 +313,19 @@ class BluetoothClassicManager(
             _isBluetoothEnabledState.value = false
             false
         } catch (_: Throwable) {
-            _isBluetoothEnabledState.value = false
-            false
+            try {
+                @SuppressLint("MissingPermission")
+                val enabled = bt.state == BluetoothAdapter.STATE_ON
+                _isBluetoothEnabledState.value = enabled
+                enabled
+            } catch (sec: SecurityException) {
+                reportSecurityException(sec)
+                _isBluetoothEnabledState.value = false
+                false
+            } catch (_: Throwable) {
+                _isBluetoothEnabledState.value = false
+                false
+            }
         }
     }
 
@@ -344,7 +399,7 @@ class BluetoothClassicManager(
             return false
         }
 
-        _permissionDeniedMessage.value = null
+        clearPermissionError()
         closeSocketsOnly()
         maxRemoteClients = maxClients.coerceIn(1, 3)
         isHostMode = true
@@ -570,7 +625,7 @@ class BluetoothClassicManager(
             return false
         }
 
-        _permissionDeniedMessage.value = null
+        clearPermissionError()
         isHostMode = false
         isRoomActive = false
         currentRole = "GUEST"
@@ -607,10 +662,18 @@ class BluetoothClassicManager(
             started
         } catch (sec: SecurityException) {
             reportSecurityException(sec)
+            if (bondedList.isNotEmpty()) {
+                _status.value = BtConnectionStatus.DEVICE_FOUND
+                _statusDetail.value = "دستگاه‌های جفت‌شده آماده اتصال هستند؛ برای جستجوی دستگاه جدید مجوزها را بررسی کنید."
+            }
             false
         } catch (err: Throwable) {
             if (BluetoothPermissionHelper.isPermissionSecurityError(err)) {
                 reportSecurityException(err)
+                if (bondedList.isNotEmpty()) {
+                    _status.value = BtConnectionStatus.DEVICE_FOUND
+                    _statusDetail.value = "دستگاه‌های جفت‌شده آماده اتصال هستند؛ برای جستجوی دستگاه جدید مجوزها را بررسی کنید."
+                }
             } else {
                 _status.value = BtConnectionStatus.IDLE
                 _statusDetail.value = "خطا در جستجوی دستگاه‌ها — دوباره تلاش کنید"
@@ -639,7 +702,7 @@ class BluetoothClassicManager(
             return false
         }
 
-        _permissionDeniedMessage.value = null
+        clearPermissionError()
         closeSocketsOnly()
         isHostMode = false
         isRoomActive = true
