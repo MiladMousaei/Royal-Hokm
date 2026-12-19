@@ -79,7 +79,7 @@ fun avatarDrawableForStyle(styleKey: String): Int = when (styleKey) {
  *
  * When [turnTimer] is active for this seat:
  * - Draws a smoothly draining circular timer arc around the portrait (GREEN -> GOLD -> ORANGE -> RED).
- * - In the first 45 seconds (50..6s), shows ONLY the ring with NO countdown number.
+ * - In the first 35 seconds (40..6s), shows ONLY the ring with NO countdown number.
  * - In the final 5 seconds (5..1s), switches the ring to RED and shows the crisp countdown digit centered over the avatar.
  */
 @Composable
@@ -88,6 +88,7 @@ fun AvatarBadge(
     size: Dp = 44.dp,
     isActiveTurn: Boolean = false,
     isHakem: Boolean = false,
+    isHakemHighlighted: Boolean = false,
     customAvatarPath: String? = null,
     overrideBitmap: Bitmap? = null,
     contentDescOverride: String? = null,
@@ -133,13 +134,13 @@ fun AvatarBadge(
         label = "urgent_digit_scale"
     )
 
-    val pulseScale = if (isActiveTurn && !showTimerRing) {
+    val pulseScale = if ((isActiveTurn && !showTimerRing) || isHakemHighlighted) {
         val transition = rememberInfiniteTransition(label = "turn_pulse")
         val s by transition.animateFloat(
             initialValue = 1.0f,
-            targetValue = 1.13f,
+            targetValue = if (isHakemHighlighted) 1.24f else 1.13f,
             animationSpec = infiniteRepeatable(
-                animation = tween(780),
+                animation = tween(if (isHakemHighlighted) 620 else 780),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "pulse_scale"
@@ -147,14 +148,35 @@ fun AvatarBadge(
         s
     } else 1f
 
+    val crownPopScale by animateFloatAsState(
+        targetValue = if (isHakemHighlighted) 1.28f else 1.0f,
+        animationSpec = spring(dampingRatio = 0.52f, stiffness = 340f),
+        label = "hakem_crown_scale"
+    )
+
     Box(
         modifier = modifier.semantics {
             contentDescription = contentDescOverride ?: avatar.persianName
         },
         contentAlignment = Alignment.Center
     ) {
+        if (isHakemHighlighted) {
+            Box(
+                modifier = Modifier
+                    .size(size + 14.dp)
+                    .scale(pulseScale)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(GoldHighlight.copy(alpha = 0.42f), RoyalGold.copy(alpha = 0.16f), Color.Transparent)
+                        )
+                    )
+                    .border(2.2.dp, GoldHighlight.copy(alpha = 0.92f), CircleShape)
+                    .testTag("hakem_ceremony_glow")
+            )
+        }
         if (showTimerRing) {
-            // Animated circular 50s turn timer ring around active player's avatar
+            // Animated circular 40s turn timer ring around active player's avatar
             val ringSize = size + 11.dp
             Canvas(
                 modifier = Modifier
@@ -202,7 +224,7 @@ fun AvatarBadge(
                     )
                 }
             }
-        } else if (isActiveTurn) {
+        } else if (isActiveTurn && !isHakemHighlighted) {
             Box(
                 modifier = Modifier
                     .size(size + 8.dp)
@@ -251,7 +273,7 @@ fun AvatarBadge(
                 )
             }
 
-            // Countdown digit shown STRICTLY in the final 5 seconds (5..1) — NEVER in the first 45 seconds!
+            // Countdown digit shown STRICTLY in the final 5 seconds (5..1) — NEVER in the first 35 seconds!
             if (activeTimer != null && showUrgentNumber) {
                 Box(
                     modifier = Modifier
@@ -277,10 +299,12 @@ fun AvatarBadge(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .offset(x = 4.dp, y = (-4).dp)
+                    .scale(crownPopScale)
                     .size(size * 0.40f)
                     .clip(CircleShape)
                     .background(Brush.linearGradient(listOf(GoldHighlight, RoyalGold, GoldDeep)))
-                    .border(1.dp, ObsidianGreen, CircleShape),
+                    .border(1.dp, ObsidianGreen, CircleShape)
+                    .testTag("hakem_crown_badge"),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(

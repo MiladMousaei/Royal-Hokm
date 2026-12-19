@@ -101,6 +101,8 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
     val btPermissionDenied by viewModel.btPermissionDeniedState.collectAsStateWithLifecycle()
     val btEnabled by viewModel.btEnabledState.collectAsStateWithLifecycle()
     val btDevices by viewModel.btDiscoveredDevicesState.collectAsStateWithLifecycle()
+    val btDiscoveredRooms by viewModel.btDiscoveredRoomsState.collectAsStateWithLifecycle()
+    val btIsProbingRooms by viewModel.btIsProbingRoomsState.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -122,7 +124,8 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
 
     val hasOpenOverlay = uiState.showDifficultySheet ||
         uiState.showInGameMenu ||
-        uiState.showLastTrickDialog
+        uiState.showLastTrickDialog ||
+        uiState.showLeaveRoomConfirm
 
     val isOnMainMenuRoot = uiState.currentScreen == AppScreen.MENU && !hasOpenOverlay
 
@@ -231,21 +234,31 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 isBluetoothEnabled = btEnabled,
                 permissionErrorMessage = btPermissionDenied,
                 discoveredDevices = btDevices,
+                discoveredRooms = btDiscoveredRooms,
+                isProbingRooms = btIsProbingRooms,
+                targetHands = uiState.btRoomTargetHands,
+                isMatchStarted = uiState.isBluetoothMatch,
+                showLeaveRoomConfirm = uiState.showLeaveRoomConfirm,
                 remoteAvatarBitmaps = uiState.btRemoteAvatarBitmaps,
                 playerName = settings.playerName,
                 playerAvatarId = settings.avatarId,
                 playerCustomAvatarPath = settings.customAvatarPath,
                 onSelectRoomMode = viewModel::selectBtRoomMode,
                 onRoomNameChanged = viewModel::updateBtRoomName,
+                onSelectTargetHands = viewModel::selectBtTargetHands,
                 onSelectHost = viewModel::selectBtRoleHost,
                 onSelectGuest = viewModel::selectBtRoleGuest,
                 onSelectDifficulty = viewModel::updateDifficulty,
                 onConnectDevice = viewModel::connectToBtDevice,
+                onConnectRoom = viewModel::connectToBtRoom,
                 onStartMatchAsHost = viewModel::startBluetoothMatchAsHost,
                 onRetryConnect = viewModel::retryBluetoothReconnect,
                 onCheckBluetoothEnabled = { viewModel.btManager.isBluetoothEnabled() },
                 onRefreshBluetoothState = viewModel::refreshBluetoothState,
                 onPermissionDenied = viewModel::onBluetoothPermissionsDenied,
+                onRequestLeaveRoom = { viewModel.toggleLeaveRoomConfirm(true) },
+                onDismissLeaveRoom = { viewModel.toggleLeaveRoomConfirm(false) },
+                onConfirmLeaveRoom = { viewModel.leaveBluetoothSession(returnToLobby = true) },
                 onBack = { viewModel.navigateBack() }
             )
         }
@@ -275,7 +288,9 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 animationIntensity = settings.animationIntensity,
                 reducedMotion = settings.reducedMotionEnabled,
                 onToggleReactionPicker = viewModel::toggleReactionPicker,
-                onSelectReaction = viewModel::sendReaction
+                onSelectReaction = viewModel::sendReaction,
+                onDismissLeaveRoom = { viewModel.toggleLeaveRoomConfirm(false) },
+                onConfirmLeaveRoom = { viewModel.leaveBluetoothSession(returnToLobby = true) }
             )
         }
 
@@ -335,8 +350,12 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
             onNewGame = { viewModel.startNewGame() },
             onSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
             onMainMenu = {
-                if (uiState.isBluetoothMatch) viewModel.leaveBluetoothSession()
-                else viewModel.navigateTo(AppScreen.MENU)
+                if (uiState.isBluetoothMatch) {
+                    viewModel.toggleInGameMenu(false)
+                    viewModel.toggleLeaveRoomConfirm(true)
+                } else {
+                    viewModel.navigateTo(AppScreen.MENU)
+                }
             }
         )
     }

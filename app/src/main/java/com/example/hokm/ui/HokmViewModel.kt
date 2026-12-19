@@ -1,6 +1,7 @@
 package com.example.hokm.ui
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -19,6 +20,9 @@ import com.example.hokm.bluetooth.HostMoveValidator
 import com.example.hokm.bluetooth.IncomingBtMessage
 import com.example.hokm.bluetooth.PlayerReactionPayload
 import com.example.hokm.bluetooth.ProjectedGameSnapshot
+import com.example.hokm.bluetooth.ReconnectGraceTracker
+import com.example.hokm.bluetooth.RoomInfoSnapshot
+import java.util.UUID
 import com.example.hokm.data.AppSettings
 import com.example.hokm.data.AvatarStorageManager
 import com.example.hokm.data.GameSnapshotEntity
@@ -84,6 +88,13 @@ enum class BtLobbyRole {
     GUEST
 }
 
+data class HakemCeremonyEvent(
+    val eventId: String,
+    val hakemSeat: PlayerSeat,
+    val hakemName: String,
+    val handNumber: Int
+)
+
 data class HokmUiState(
     val currentScreen: AppScreen = AppScreen.SPLASH,
     val gameState: GameState? = null,
@@ -92,8 +103,10 @@ data class HokmUiState(
     val showLastTrickDialog: Boolean = false,
     val showDifficultySheet: Boolean = false,
     val showInGameMenu: Boolean = false,
+    val showLeaveRoomConfirm: Boolean = false,
     val matchSummary: MatchSummary? = null,
     val hokmBannerSuit: Suit? = null,
+    val activeHakemCeremony: HakemCeremonyEvent? = null,
     val trickWinnerFlashSeat: PlayerSeat? = null,
     val isSweepingTrick: Boolean = false,
     val transientToast: String? = null,
@@ -102,11 +115,16 @@ data class HokmUiState(
     val btRole: BtLobbyRole = BtLobbyRole.NONE,
     val btRoomMode: BtRoomMode = BtRoomMode.TWO_PLAYER_AI,
     val btRoomName: String = "اتاق حکم رویال",
+    val btActiveRoomId: String = "",
+    val btRoomTargetHands: Int = BtRoomState.DEFAULT_HAND_COUNT,
     val btRoomState: BtRoomState? = null,
     val btRemoteAvatarBitmaps: Map<PlayerSeat, Bitmap> = emptyMap(),
     val btMySeat: PlayerSeat = PlayerSeat.SOUTH,
     val btHandCountsOverride: Map<PlayerSeat, Int>? = null,
     val btOnlineSeats: Set<PlayerSeat> = emptySet(),
+    val btDisconnectedSeats: Map<PlayerSeat, Int> = emptyMap(),
+    val btAiReplacedSeats: Set<PlayerSeat> = emptySet(),
+    val btReconnectNotice: String? = null,
     val btPausedByDisconnect: Boolean = false,
     val btDisconnectMessage: String? = null,
     // --- Advanced Gameplay Effects State (Reactions & Trump Cut) ---
@@ -114,7 +132,7 @@ data class HokmUiState(
     val reactionCooldownRemainingMs: Long = 0L,
     val activeReactions: Map<PlayerSeat, ActiveReaction> = emptyMap(),
     val activeTrumpCutEvent: TrumpCutEvent? = null,
-    // --- 50-Second Player Turn Timer ---
+    // --- 40-Second Player Turn Timer ---
     val turnTimer: TurnTimerState = TurnTimerState()
 )
 
@@ -147,7 +165,11 @@ class HokmViewModel(
     val btPermissionDeniedState: StateFlow<String?> = btManager.permissionDeniedMessage
     val btEnabledState: StateFlow<Boolean> = btManager.isBluetoothEnabledState
     val btDiscoveredDevicesState: StateFlow<List<DiscoveredDeviceItem>> = btManager.discoveredDevices
+    val btDiscoveredRoomsState: StateFlow<List<RoomInfoSnapshot>> = btManager.discoveredRooms
+    val btIsProbingRoomsState: StateFlow<Boolean> = btManager.isProbingRooms
     val btPeerNameState: StateFlow<String?> = btManager.peerDeviceName
+
+    private val myPlayerId: String = loadOrCreatePlayerId(application)
 
     private val _uiState = MutableStateFlow(HokmUiState())
     val uiState: StateFlow<HokmUiState> = _uiState.asStateFlow()
@@ -156,9 +178,13 @@ class HokmViewModel(
     private val btClientToSeat = mutableMapOf<String, PlayerSeat>()
     private val btSeatToClient = mutableMapOf<PlayerSeat, String>()
     private val btSeatMeta = mutableMapOf<PlayerSeat, BtRoomPlayer>()
+    private val reconnectTracker = ReconnectGraceTracker()
+    private val btSeatGraceJobs = mutableMapOf<PlayerSeat, Job>()
+    private var btReconnectNoticeClearJob: Job? = null
 
     private var flowJob: Job? = null
     private var bannerJob: Job? = null
+    private var hakemCeremonyJob: Job? = null
     private var toastJob: Job? = null
     private var trumpCutJob: Job? = null
     private var cooldownTickJob: Job? = null
@@ -173,7 +199,18 @@ class HokmViewModel(
     private val reactionCooldownTracker = ReactionCooldownTracker()
     private val seenTrumpCutEventIds = LinkedHashSet<String>()
     private val seenHandResultEventIds = LinkedHashSet<String>()
+    private val seenHakemEventIds = LinkedHashSet<String>()
     private var lastHostTrumpCutEvent: TrumpCutEvent? = null
+    private var lastHostHakemEventId: String? = null
+
+    private fun loadOrCreatePlayerId(app: Application): String {
+        val prefs = app.getSharedPreferences("hokm_bt_identity", Context.MODE_PRIVATE)
+        val existing = prefs.getString("player_id", null)?.takeIf { it.isNotBlank() }
+        if (existing != null) return existing
+        val created = UUID.randomUUID().toString()
+        prefs.edit().putString("player_id", created).apply()
+        return created
+    }
 
     init {
         viewModelScope.launch {
@@ -200,7 +237,9 @@ class HokmViewModel(
                             }
                             val payload = mutableMapOf(
                                 "name" to settings.playerName,
-                                "avatarId" to settings.avatarId.toString()
+                                "avatarId" to settings.avatarId.toString(),
+                                "playerId" to myPlayerId,
+                                "roomId" to ui.btActiveRoomId
                             )
                             if (!avatarB64.isNullOrBlank()) payload["avatarB64"] = avatarB64
                             btManager.send(
@@ -217,10 +256,10 @@ class HokmViewModel(
                                 it.copy(
                                     btPausedByDisconnect = true,
                                     isActionLocked = true,
-                                    btDisconnectMessage = "ارتباط با میزبان قطع شد. وضعیت بازی ذخیره شده است — برای ادامه دوباره متصل شوید."
+                                    btDisconnectMessage = "ارتباط با میزبان قطع شد. برای بازگشت به همان جایگاه ظرف ۳۰ ثانیه دوباره متصل شوید."
                                 )
                             }
-                            showToast("ارتباط با میزبان قطع شد — بازی متوقف شد")
+                            showToast("ارتباط با میزبان قطع شد")
                         }
                     }
                     else -> Unit
@@ -235,34 +274,12 @@ class HokmViewModel(
                 if (ui.btRole != BtLobbyRole.HOST) return@collect
                 when (event) {
                     is BtClientEvent.Connected -> {
-                        // Actual seat assignment happens upon JOIN_GAME / RECONNECT frame carrying profile data
-                        Unit
+                        // Seat binding happens on JOIN_GAME / RECONNECT frame carrying unique playerId & profile
                     }
                     is BtClientEvent.Disconnected -> {
                         val seat = btClientToSeat.remove(event.clientId)
                         if (seat != null) {
-                            btSeatToClient.remove(seat)
-                            val existing = btSeatMeta[seat]
-                            if (existing != null) {
-                                btSeatMeta[seat] = existing.copy(connected = false)
-                            }
-                            rebuildAndBroadcastRoomState()
-                            if (ui.isBluetoothMatch && ui.currentScreen == AppScreen.GAME) {
-                                flowJob?.cancel()
-                                stopTurnTimer()
-                                val droppedName = existing?.name ?: event.deviceName
-                                _uiState.update {
-                                    it.copy(
-                                        btOnlineSeats = activeOnlineSeats(),
-                                        btPausedByDisconnect = true,
-                                        isActionLocked = true,
-                                        btDisconnectMessage = "ارتباط با «$droppedName» قطع شد. بازی ذخیره و متوقف شده است — پس از اتصال مجدد از همین مرحله ادامه می‌یابد."
-                                    )
-                                }
-                                showToast("اتصال $droppedName قطع شد — بازی متوقف شد")
-                                persistCurrentGameAsync()
-                                btManager.resumeHostAcceptingIfNeeded()
-                            }
+                            handleHostPlayerDisconnected(seat, fallbackName = event.deviceName)
                         }
                     }
                 }
@@ -289,6 +306,8 @@ class HokmViewModel(
                         it.copy(
                             btRoomMode = room.roomMode,
                             btRoomName = room.roomName,
+                            btActiveRoomId = room.roomId.ifBlank { it.btActiveRoomId },
+                            btRoomTargetHands = room.targetMatchPoints,
                             btRoomState = room
                         )
                     }
@@ -305,12 +324,17 @@ class HokmViewModel(
                 val mode = env.payload["roomMode"]?.let {
                     runCatching { BtRoomMode.valueOf(it) }.getOrNull()
                 }
+                val roomId = env.payload["roomId"].orEmpty()
+                val targetHands = env.payload["targetHands"]?.toIntOrNull()
+                    ?.takeIf { it in BtRoomState.VALID_HAND_COUNTS }
                 _uiState.update { current ->
                     val updatedBmps = current.btRemoteAvatarBitmaps.toMutableMap()
                     if (hostBmp != null) updatedBmps[PlayerSeat.SOUTH] = hostBmp
                     current.copy(
                         btMySeat = assignedSeat ?: current.btMySeat,
                         btRoomMode = mode ?: current.btRoomMode,
+                        btActiveRoomId = roomId.ifBlank { current.btActiveRoomId },
+                        btRoomTargetHands = targetHands ?: current.btRoomTargetHands,
                         btRemoteAvatarBitmaps = updatedBmps
                     )
                 }
@@ -320,10 +344,19 @@ class HokmViewModel(
                 if (ui.btRole != BtLobbyRole.HOST) return
                 val guestName = env.payload["name"]?.takeIf { it.isNotBlank() } ?: "بازیکن بلوتوثی"
                 val guestAvatar = (env.payload["avatarId"]?.toIntOrNull() ?: 1).coerceIn(0, PlayerManager.avatarOptions.lastIndex)
+                val guestPlayerId = env.payload["playerId"].orEmpty().ifBlank { clientId }
                 val guestBmp = AvatarStorageManager.decodeBtBase64(env.payload["avatarB64"])
 
-                val seat = assignOrFindSeatForClient(clientId, ui.btRoomMode) ?: run {
+                val seat = assignOrFindSeatForClient(clientId, guestPlayerId, ui.btRoomMode) ?: run {
                     btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "ظرفیت اتاق تکمیل است"))
+                    return
+                }
+                if (ui.isBluetoothMatch && reconnectTracker.isTakenOverByAi(seat)) {
+                    btManager.sendTo(
+                        clientId,
+                        BtMessageType.ERROR_REJECT,
+                        mapOf("reason" to ReconnectGraceTracker.NOTICE_AI_REPLACED_PERSIAN)
+                    )
                     return
                 }
 
@@ -334,7 +367,8 @@ class HokmViewModel(
                     connected = true,
                     isHost = false,
                     isAi = false,
-                    clientId = clientId
+                    clientId = clientId,
+                    playerId = guestPlayerId
                 )
 
                 _uiState.update { current ->
@@ -351,11 +385,14 @@ class HokmViewModel(
                     val hostAvatarB64 = withContext(Dispatchers.IO) {
                         AvatarStorageManager.encodeFileToBtBase64(settings.customAvatarPath)
                     }
+                    val curUi = _uiState.value
                     val reply = mutableMapOf(
                         "name" to settings.playerName,
                         "avatarId" to settings.avatarId.toString(),
                         "assignedSeat" to seat.name,
-                        "roomMode" to _uiState.value.btRoomMode.name,
+                        "roomMode" to curUi.btRoomMode.name,
+                        "roomId" to curUi.btActiveRoomId,
+                        "targetHands" to curUi.btRoomTargetHands.toString(),
                         "pairing" to BtMatchPairing.COMPETITIVE.name
                     )
                     if (!hostAvatarB64.isNullOrBlank()) reply["avatarB64"] = hostAvatarB64
@@ -375,13 +412,23 @@ class HokmViewModel(
                     val assignedSeat = env.payload["assignedSeat"]?.let {
                         runCatching { PlayerSeat.valueOf(it) }.getOrNull()
                     }
+                    val roomId = env.payload["roomId"].orEmpty()
+                    val targetHands = env.payload["targetHands"]?.toIntOrNull()
+                        ?.takeIf { it in BtRoomState.VALID_HAND_COUNTS }
                     btManager.markInGame()
+                    resetTransientEffectState()
                     _uiState.update {
                         it.copy(
                             isBluetoothMatch = true,
                             btMySeat = assignedSeat ?: it.btMySeat,
+                            btActiveRoomId = roomId.ifBlank { it.btActiveRoomId },
+                            btRoomTargetHands = targetHands ?: it.btRoomTargetHands,
                             btPausedByDisconnect = false,
                             btDisconnectMessage = null,
+                            btDisconnectedSeats = emptyMap(),
+                            btAiReplacedSeats = emptySet(),
+                            btReconnectNotice = null,
+                            showLeaveRoomConfirm = false,
                             currentScreen = AppScreen.GAME,
                             matchSummary = null
                         )
@@ -401,6 +448,10 @@ class HokmViewModel(
                     val state = ui.gameState ?: return
                     val senderSeat = btClientToSeat[clientId] ?: run {
                         btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "نشست نامعتبر است"))
+                        return
+                    }
+                    if (reconnectTracker.isTakenOverByAi(senderSeat)) {
+                        btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to ReconnectGraceTracker.NOTICE_AI_REPLACED_PERSIAN))
                         return
                     }
                     if (!HostMoveValidator.validateGuestHokmChoice(state, senderSeat)) {
@@ -423,6 +474,10 @@ class HokmViewModel(
                     val state = ui.gameState ?: return
                     val senderSeat = btClientToSeat[clientId] ?: run {
                         btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "نشست نامعتبر است"))
+                        return
+                    }
+                    if (reconnectTracker.isTakenOverByAi(senderSeat)) {
+                        btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to ReconnectGraceTracker.NOTICE_AI_REPLACED_PERSIAN))
                         return
                     }
                     val card = runCatching { Card.fromId(env.payload.getValue("card")) }.getOrNull() ?: return
@@ -463,41 +518,79 @@ class HokmViewModel(
 
             BtMessageType.RECONNECT -> {
                 if (ui.btRole == BtLobbyRole.HOST && ui.isBluetoothMatch && ui.gameState != null) {
-                    val seat = assignOrFindSeatForClient(clientId, ui.btRoomMode) ?: return
+                    val claimedRoomId = env.payload["roomId"].orEmpty()
+                    if (claimedRoomId.isNotBlank() && ui.btActiveRoomId.isNotBlank() && claimedRoomId != ui.btActiveRoomId) {
+                        btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "شناسه اتاق با نشست فعلی مطابقت ندارد"))
+                        return
+                    }
+                    val guestPlayerId = env.payload["playerId"].orEmpty()
+                    val seat = findReconnectSeat(clientId, guestPlayerId, ui.btRoomMode) ?: run {
+                        btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "جایگاه قبلی برای اتصال مجدد یافت نشد"))
+                        return
+                    }
+                    if (reconnectTracker.isTakenOverByAi(seat)) {
+                        btManager.sendTo(
+                            clientId,
+                            BtMessageType.ERROR_REJECT,
+                            mapOf("reason" to ReconnectGraceTracker.NOTICE_AI_REPLACED_PERSIAN)
+                        )
+                        return
+                    }
+                    if (!reconnectTracker.tryReconnect(seat, guestPlayerId) && btSeatToClient[seat] != null && btSeatToClient[seat] != clientId) {
+                        btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "این جایگاه هم‌اکنون فعال است"))
+                        return
+                    }
+
+                    // Bind verified returning player back to their exact seat & cancel only that seat's grace timer
+                    btSeatGraceJobs.remove(seat)?.cancel()
+                    btClientToSeat[clientId] = seat
+                    btSeatToClient[seat] = clientId
                     val guestName = env.payload["name"]?.takeIf { it.isNotBlank() }
                     val guestAvatar = env.payload["avatarId"]?.toIntOrNull()
                     val guestBmp = AvatarStorageManager.decodeBtBase64(env.payload["avatarB64"])
                     val prev = btSeatMeta[seat]
+                    val resolvedName = guestName ?: prev?.name ?: ui.btRoomMode.seatLabel(seat)
                     btSeatMeta[seat] = BtRoomPlayer(
                         seat = seat,
-                        name = guestName ?: prev?.name ?: ui.btRoomMode.seatLabel(seat),
+                        name = resolvedName,
                         avatarId = guestAvatar ?: prev?.avatarId ?: (seat.ordinal % 5),
                         connected = true,
                         isHost = false,
                         isAi = false,
-                        clientId = clientId
+                        clientId = clientId,
+                        playerId = guestPlayerId.ifBlank { prev?.playerId.orEmpty() },
+                        disconnectedAtMs = null,
+                        replacedByAi = false,
+                        reconnectRemainingSec = 0
                     )
 
                     val online = activeOnlineSeats()
-                    val allHumansBack = ui.btRoomMode.remoteSeats.all { it in online }
+                    val remainingDisc = reconnectTracker.disconnectedRemainingMap(SystemClock.elapsedRealtime())
+                    val stillWaiting = remainingDisc.isNotEmpty()
                     _uiState.update { current ->
                         val updatedBmps = current.btRemoteAvatarBitmaps.toMutableMap()
                         if (guestBmp != null) updatedBmps[seat] = guestBmp
                         current.copy(
                             btRemoteAvatarBitmaps = updatedBmps,
                             btOnlineSeats = online,
-                            btPausedByDisconnect = !allHumansBack,
-                            btDisconnectMessage = if (allHumansBack) null else "در انتظار اتصال مجدد سایر بازیکنان..."
+                            btDisconnectedSeats = remainingDisc,
+                            btPausedByDisconnect = false,
+                            btDisconnectMessage = null,
+                            btReconnectNotice = if (stillWaiting) ReconnectGraceTracker.NOTICE_WAITING_PERSIAN else null
                         )
                     }
+                    btManager.broadcast(
+                        BtMessageType.PLAYER_RECONNECTED,
+                        mapOf("seat" to seat.name, "name" to resolvedName)
+                    )
                     rebuildAndBroadcastRoomState()
-                    if (allHumansBack) {
-                        btManager.markInGame()
-                        syncHostStateToAllGuests(ui.gameState)
-                        showToast("همه بازیکنان دوباره متصل شدند — ادامه بازی!")
+                    btManager.markInGame()
+                    // Send FULL game state snapshot strictly tailored to each seat's own hand
+                    syncHostStateToAllGuests(ui.gameState)
+                    showToast("«$resolvedName» دوباره متصل شد")
+                    if (!stillWaiting) {
+                        resumeTurnTimerIfEligible()
                         advanceGameFlow()
-                    } else {
-                        syncHostStateToAllGuests(ui.gameState)
                     }
                 }
             }
@@ -569,26 +662,330 @@ class HokmViewModel(
                 }
             }
 
+            BtMessageType.LEAVE_ROOM -> {
+                if (ui.btRole == BtLobbyRole.HOST) {
+                    val seat = btClientToSeat.remove(clientId)
+                    if (seat != null) {
+                        if (ui.isBluetoothMatch && ui.currentScreen == AppScreen.GAME) {
+                            handleHostPlayerDisconnected(seat, fallbackName = btSeatMeta[seat]?.name ?: "بازیکن")
+                        } else {
+                            btSeatToClient.remove(seat)
+                            btSeatMeta.remove(seat)
+                            rebuildAndBroadcastRoomState()
+                            showToast("یک بازیکن از اتاق خارج شد")
+                        }
+                    }
+                }
+            }
+
+            BtMessageType.ROOM_CLOSED -> {
+                if (ui.btRole == BtLobbyRole.GUEST) {
+                    val wasInMatch = ui.isBluetoothMatch && ui.currentScreen == AppScreen.GAME
+                    flowJob?.cancel()
+                    stopTurnTimer()
+                    btManager.disconnectAndReset()
+                    btClientToSeat.clear()
+                    btSeatToClient.clear()
+                    btSeatMeta.clear()
+                    _uiState.update {
+                        it.copy(
+                            currentScreen = if (wasInMatch) AppScreen.MENU else AppScreen.BLUETOOTH_LOBBY,
+                            isBluetoothMatch = false,
+                            btRole = BtLobbyRole.NONE,
+                            btRoomState = null,
+                            btActiveRoomId = "",
+                            btRemoteAvatarBitmaps = emptyMap(),
+                            btHandCountsOverride = null,
+                            btOnlineSeats = emptySet(),
+                            btDisconnectedSeats = emptyMap(),
+                            btAiReplacedSeats = emptySet(),
+                            btReconnectNotice = null,
+                            btPausedByDisconnect = false,
+                            btDisconnectMessage = null,
+                            showLeaveRoomConfirm = false,
+                            showInGameMenu = false
+                        )
+                    }
+                    showToast("میزبان اتاق را بست")
+                }
+            }
+
+            BtMessageType.PLAYER_DISCONNECTED -> {
+                if (ui.btRole == BtLobbyRole.GUEST) {
+                    val seat = env.payload["seat"]?.let { runCatching { PlayerSeat.valueOf(it) }.getOrNull() }
+                    val rem = env.payload["remainingSec"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    val notice = env.payload["notice"]?.takeIf { it.isNotBlank() }
+                        ?: ReconnectGraceTracker.NOTICE_WAITING_PERSIAN
+                    _uiState.update { cur ->
+                        val updatedMap = if (seat != null && rem > 0) cur.btDisconnectedSeats + (seat to rem)
+                        else if (seat != null) cur.btDisconnectedSeats - seat
+                        else cur.btDisconnectedSeats
+                        cur.copy(
+                            btDisconnectedSeats = updatedMap,
+                            btReconnectNotice = notice
+                        )
+                    }
+                }
+            }
+
+            BtMessageType.PLAYER_RECONNECTED -> {
+                if (ui.btRole == BtLobbyRole.GUEST) {
+                    val seat = env.payload["seat"]?.let { runCatching { PlayerSeat.valueOf(it) }.getOrNull() }
+                    val name = env.payload["name"].orEmpty()
+                    _uiState.update { cur ->
+                        val updatedMap = if (seat != null) cur.btDisconnectedSeats - seat else cur.btDisconnectedSeats
+                        cur.copy(
+                            btDisconnectedSeats = updatedMap,
+                            btReconnectNotice = if (updatedMap.isEmpty()) null else cur.btReconnectNotice
+                        )
+                    }
+                    if (name.isNotBlank()) showToast("«$name» دوباره متصل شد")
+                }
+            }
+
+            BtMessageType.AI_REPLACED -> {
+                if (ui.btRole == BtLobbyRole.GUEST) {
+                    val seat = env.payload["seat"]?.let { runCatching { PlayerSeat.valueOf(it) }.getOrNull() }
+                    val notice = env.payload["notice"]?.takeIf { it.isNotBlank() }
+                        ?: ReconnectGraceTracker.NOTICE_AI_REPLACED_PERSIAN
+                    _uiState.update { cur ->
+                        val updatedDisc = if (seat != null) cur.btDisconnectedSeats - seat else cur.btDisconnectedSeats
+                        val updatedAi = if (seat != null) cur.btAiReplacedSeats + seat else cur.btAiReplacedSeats
+                        cur.copy(
+                            btDisconnectedSeats = updatedDisc,
+                            btAiReplacedSeats = updatedAi,
+                            btReconnectNotice = notice
+                        )
+                    }
+                    showTransientReconnectNotice(notice)
+                }
+            }
+
+            BtMessageType.ROOM_INFO_REQUEST,
+            BtMessageType.ROOM_INFO_RESPONSE,
             BtMessageType.HEARTBEAT -> Unit
         }
     }
 
-    private fun assignOrFindSeatForClient(clientId: String, mode: BtRoomMode): PlayerSeat? {
+    private fun findReconnectSeat(clientId: String, playerId: String, mode: BtRoomMode): PlayerSeat? {
+        if (playerId.isNotBlank()) {
+            btSeatMeta.entries.firstOrNull { (seat, meta) ->
+                seat in mode.remoteSeats && meta.playerId == playerId
+            }?.key?.let { return it }
+        }
         btClientToSeat[clientId]?.let { return it }
-        // Re-bind to a previously disconnected seat if the same phone reconnects
-        val disconnectedMatch = btSeatMeta.entries.firstOrNull { (seat, meta) ->
+        return btSeatMeta.entries.firstOrNull { (seat, meta) ->
             seat in mode.remoteSeats && !meta.connected && meta.clientId == clientId
         }?.key
-        val freeSeat = disconnectedMatch ?: mode.remoteSeats.firstOrNull { it !in btSeatToClient } ?: return null
+    }
+
+    private fun assignOrFindSeatForClient(clientId: String, playerId: String, mode: BtRoomMode): PlayerSeat? {
+        if (playerId.isNotBlank()) {
+            btSeatMeta.entries.firstOrNull { (seat, meta) ->
+                seat in mode.remoteSeats && meta.playerId == playerId && !meta.replacedByAi
+            }?.key?.let { existingSeat ->
+                btClientToSeat[clientId] = existingSeat
+                btSeatToClient[existingSeat] = clientId
+                return existingSeat
+            }
+        }
+        btClientToSeat[clientId]?.let { return it }
+        val freeSeat = mode.remoteSeats.firstOrNull {
+            it !in btSeatToClient && !reconnectTracker.isTakenOverByAi(it)
+        } ?: return null
         btClientToSeat[clientId] = freeSeat
         btSeatToClient[freeSeat] = clientId
         return freeSeat
+    }
+
+    private fun handleHostPlayerDisconnected(seat: PlayerSeat, fallbackName: String) {
+        val ui = _uiState.value
+        btSeatToClient.remove(seat)
+        val existing = btSeatMeta[seat]
+        val droppedName = existing?.name ?: fallbackName
+        val playerId = existing?.playerId.orEmpty()
+
+        // If AI already owns this seat, do not restart grace timers or pause the match
+        if (reconnectTracker.isTakenOverByAi(seat)) {
+            rebuildAndBroadcastRoomState()
+            return
+        }
+
+        if (existing != null) {
+            btSeatMeta[seat] = existing.copy(connected = false)
+        }
+
+        if (!ui.isBluetoothMatch || ui.currentScreen != AppScreen.GAME) {
+            rebuildAndBroadcastRoomState()
+            return
+        }
+
+        // Record disconnect strictly ONCE per seat so flapping connections NEVER reset the 30s countdown
+        val nowElapsed = SystemClock.elapsedRealtime()
+        reconnectTracker.recordDisconnect(
+            seat = seat,
+            playerId = playerId,
+            displayName = droppedName,
+            nowElapsedMs = nowElapsed
+        )
+
+        // Pause turn timer cleanly if we are waiting for this seat so it doesn't auto-play during grace period
+        if (ui.gameState?.currentTurn == seat) {
+            pauseTurnTimer()
+        }
+
+        val initialRemaining = reconnectTracker.remainingSeconds(seat, nowElapsed)
+        if (existing != null) {
+            btSeatMeta[seat] = existing.copy(connected = false, reconnectRemainingSec = initialRemaining)
+        }
+        _uiState.update {
+            it.copy(
+                btOnlineSeats = activeOnlineSeats(),
+                btDisconnectedSeats = reconnectTracker.disconnectedRemainingMap(nowElapsed),
+                btReconnectNotice = ReconnectGraceTracker.NOTICE_WAITING_PERSIAN
+            )
+        }
+        rebuildAndBroadcastRoomState()
+        persistCurrentGameAsync()
+        btManager.resumeHostAcceptingIfNeeded()
+
+        btManager.broadcast(
+            BtMessageType.PLAYER_DISCONNECTED,
+            mapOf(
+                "seat" to seat.name,
+                "name" to droppedName,
+                "remainingSec" to initialRemaining.toString(),
+                "notice" to ReconnectGraceTracker.NOTICE_WAITING_PERSIAN
+            )
+        )
+
+        // Single grace timer coroutine per disconnected seat
+        if (btSeatGraceJobs[seat]?.isActive != true) {
+            btSeatGraceJobs[seat] = viewModelScope.launch {
+                while (true) {
+                    delay(1000L)
+                    val curUi = _uiState.value
+                    if (!curUi.isBluetoothMatch || curUi.btRole != BtLobbyRole.HOST) break
+                    if (reconnectTracker.isTakenOverByAi(seat)) break
+                    val now = SystemClock.elapsedRealtime()
+                    val rem = reconnectTracker.remainingSeconds(seat, now)
+                    btSeatMeta[seat]?.let { meta ->
+                        if (!meta.connected) btSeatMeta[seat] = meta.copy(reconnectRemainingSec = rem)
+                    }
+                    val discMap = reconnectTracker.disconnectedRemainingMap(now)
+                    _uiState.update { it.copy(btDisconnectedSeats = discMap) }
+                    if (rem <= 0 || reconnectTracker.isExpired(seat, now)) {
+                        performAiTakeoverForSeat(seat)
+                        break
+                    } else {
+                        btManager.broadcast(
+                            BtMessageType.PLAYER_DISCONNECTED,
+                            mapOf(
+                                "seat" to seat.name,
+                                "name" to droppedName,
+                                "remainingSec" to rem.toString(),
+                                "notice" to ReconnectGraceTracker.NOTICE_WAITING_PERSIAN
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Authoritative Host-only AI takeover executed strictly ONCE after the 30-second grace window expires.
+     * Preserves the exact seat and team so the match continues seamlessly without restarting.
+     */
+    private fun performAiTakeoverForSeat(seat: PlayerSeat) {
+        if (!reconnectTracker.markAiTakeover(seat)) return
+        btSeatGraceJobs.remove(seat)?.cancel()
+        val prevMeta = btSeatMeta[seat]
+        val baseName = (prevMeta?.name ?: seat.defaultName).removeSuffix(" (AI)").trim()
+        val aiDisplayName = "$baseName (AI)"
+        btSeatMeta[seat] = (prevMeta ?: BtRoomPlayer(seat, baseName, seat.ordinal % 5, connected = false)).copy(
+            name = aiDisplayName,
+            connected = false,
+            isAi = true,
+            replacedByAi = true,
+            reconnectRemainingSec = 0
+        )
+
+        val currentState = _uiState.value.gameState
+        val updatedState = currentState?.let { st ->
+            val oldProfile = st.seatProfiles[seat] ?: SeatProfile(seat, baseName, seat.ordinal % 5, isHuman = true)
+            val updatedProfiles = st.seatProfiles.toMutableMap().apply {
+                put(seat, oldProfile.copy(name = aiDisplayName, isHuman = false))
+            }
+            st.copy(seatProfiles = updatedProfiles)
+        }
+
+        val takenOver = reconnectTracker.allTakenOverSeats()
+        val remainingDisc = reconnectTracker.disconnectedRemainingMap(SystemClock.elapsedRealtime())
+        _uiState.update { cur ->
+            cur.copy(
+                gameState = updatedState ?: cur.gameState,
+                btOnlineSeats = activeOnlineSeats(),
+                btDisconnectedSeats = remainingDisc,
+                btAiReplacedSeats = takenOver,
+                btReconnectNotice = ReconnectGraceTracker.NOTICE_AI_REPLACED_PERSIAN,
+                btPausedByDisconnect = false,
+                btDisconnectMessage = null
+            )
+        }
+        showTransientReconnectNotice(ReconnectGraceTracker.NOTICE_AI_REPLACED_PERSIAN)
+        btManager.broadcast(
+            BtMessageType.AI_REPLACED,
+            mapOf(
+                "seat" to seat.name,
+                "name" to aiDisplayName,
+                "notice" to ReconnectGraceTracker.NOTICE_AI_REPLACED_PERSIAN
+            )
+        )
+        rebuildAndBroadcastRoomState()
+        if (updatedState != null) {
+            persistGame(updatedState)
+            syncHostStateToAllGuests(updatedState)
+        }
+        advanceGameFlow()
+    }
+
+    private fun showTransientReconnectNotice(notice: String) {
+        btReconnectNoticeClearJob?.cancel()
+        btReconnectNoticeClearJob = viewModelScope.launch {
+            delay(5000L)
+            _uiState.update { cur ->
+                if (cur.btReconnectNotice == notice && cur.btDisconnectedSeats.isEmpty()) {
+                    cur.copy(btReconnectNotice = null)
+                } else cur
+            }
+        }
     }
 
     private fun activeOnlineSeats(): Set<PlayerSeat> {
         val set = mutableSetOf(PlayerSeat.SOUTH)
         set.addAll(btSeatToClient.keys)
         return set
+    }
+
+    private fun buildHostRoomInfoSnapshot(): RoomInfoSnapshot? {
+        val ui = _uiState.value
+        if (ui.btRole != BtLobbyRole.HOST || ui.btActiveRoomId.isBlank()) return null
+        val settings = settingsState.value
+        val hostName = settings.playerName.ifBlank { "میزبان" }
+        val connectedHumans = 1 + btSeatToClient.size
+        return RoomInfoSnapshot(
+            roomId = ui.btActiveRoomId,
+            roomName = ui.btRoomName.ifBlank { "اتاق حکم رویال" },
+            hostName = hostName,
+            deviceAddress = "",
+            deviceName = btManager.localDeviceName(),
+            playerCount = connectedHumans.coerceIn(1, ui.btRoomMode.capacity),
+            capacity = ui.btRoomMode.capacity,
+            targetMatchPoints = ui.btRoomTargetHands,
+            roomMode = ui.btRoomMode,
+            isMatchStarted = ui.isBluetoothMatch
+        )
     }
 
     private fun rebuildAndBroadcastRoomState() {
@@ -599,13 +996,13 @@ class HokmViewModel(
 
         val players = when (mode) {
             BtRoomMode.TWO_PLAYER_AI -> listOf(
-                BtRoomPlayer(PlayerSeat.SOUTH, hostName, settings.avatarId, connected = true, isHost = true),
+                BtRoomPlayer(PlayerSeat.SOUTH, hostName, settings.avatarId, connected = true, isHost = true, playerId = myPlayerId),
                 BtRoomPlayer(PlayerSeat.NORTH, "هم‌تیمی هوشمند", 3, connected = true, isAi = true),
                 btSeatMeta[PlayerSeat.EAST] ?: BtRoomPlayer(PlayerSeat.EAST, "در انتظار بازیکن ۲...", 1, connected = false),
                 BtRoomPlayer(PlayerSeat.WEST, "حریف هوشمند", 2, connected = true, isAi = true)
             )
             BtRoomMode.FOUR_PLAYER_REAL -> listOf(
-                BtRoomPlayer(PlayerSeat.SOUTH, hostName, settings.avatarId, connected = true, isHost = true),
+                BtRoomPlayer(PlayerSeat.SOUTH, hostName, settings.avatarId, connected = true, isHost = true, playerId = myPlayerId),
                 btSeatMeta[PlayerSeat.WEST] ?: BtRoomPlayer(PlayerSeat.WEST, "در انتظار بازیکن ۲...", 1, connected = false),
                 btSeatMeta[PlayerSeat.NORTH] ?: BtRoomPlayer(PlayerSeat.NORTH, "در انتظار بازیکن ۳...", 3, connected = false),
                 btSeatMeta[PlayerSeat.EAST] ?: BtRoomPlayer(PlayerSeat.EAST, "در انتظار بازیکن ۴...", 4, connected = false)
@@ -617,20 +1014,27 @@ class HokmViewModel(
             roomName = ui.btRoomName.ifBlank { "اتاق حکم رویال" },
             hostName = hostName,
             difficulty = settings.difficulty,
-            players = players
+            players = players,
+            roomId = ui.btActiveRoomId,
+            targetMatchPoints = ui.btRoomTargetHands,
+            isMatchStarted = ui.isBluetoothMatch
         )
         _uiState.update { it.copy(btRoomState = roomState, btOnlineSeats = activeOnlineSeats()) }
         if (ui.btRole == BtLobbyRole.HOST) {
+            btManager.updateHostRoomInfoProvider(::buildHostRoomInfoSnapshot)
             btManager.broadcast(BtMessageType.ROOM_STATE, roomState.toPayload())
         }
     }
 
     private fun applyGuestProjection(projected: ProjectedGameSnapshot) {
         val prevHokm = _uiState.value.gameState?.hokmSuit
+        val aiSeats = projected.aiReplacedSeats
         val seatProfiles = PlayerSeat.entries.associateWith { seat ->
-            val isHumanSeat = projected.roomMode == BtRoomMode.FOUR_PLAYER_REAL ||
-                seat == projected.viewerSeat ||
-                seat == PlayerSeat.SOUTH
+            val isHumanSeat = seat !in aiSeats && (
+                projected.roomMode == BtRoomMode.FOUR_PLAYER_REAL ||
+                    seat == projected.viewerSeat ||
+                    seat == PlayerSeat.SOUTH
+                )
             SeatProfile(
                 seat = seat,
                 name = projected.seatNames[seat] ?: seat.defaultName,
@@ -670,6 +1074,18 @@ class HokmViewModel(
             flashHokmBanner(projected.hokmSuit)
         }
 
+        // Trigger Hakem selection ceremony strictly once per unique eventId (deduped on reconnects/syncs)
+        projected.hakemEventId?.let { evtId ->
+            if (projected.phase == GamePhase.CHOOSING_HOKM) {
+                triggerHakemCeremonyOnce(
+                    eventId = evtId,
+                    hakemSeat = projected.hakemSeat,
+                    hakemName = rendered.seatName(projected.hakemSeat),
+                    handNumber = projected.handNumber
+                )
+            }
+        }
+
         // Play trump cut effect strictly once per unique eventId on Bluetooth guests
         projected.lastTrumpCutEvent?.let { cut ->
             triggerTrumpCutEffect(cut)
@@ -690,7 +1106,8 @@ class HokmViewModel(
         } else null
 
         val myTurnNow = (projected.phase == GamePhase.PLAYING || projected.phase == GamePhase.CHOOSING_HOKM) &&
-            projected.currentTurn == projected.viewerSeat
+            projected.currentTurn == projected.viewerSeat &&
+            projected.viewerSeat !in aiSeats
 
         _uiState.update {
             it.copy(
@@ -698,9 +1115,12 @@ class HokmViewModel(
                 isBluetoothMatch = true,
                 gameState = rendered,
                 btRoomMode = projected.roomMode,
+                btRoomTargetHands = projected.targetMatchPoints,
                 btMySeat = projected.viewerSeat,
                 btHandCountsOverride = projected.handCounts,
                 btOnlineSeats = projected.onlineSeats.ifEmpty { setOf(PlayerSeat.SOUTH, projected.viewerSeat) },
+                btAiReplacedSeats = aiSeats,
+                btReconnectNotice = projected.disconnectedNotice ?: it.btReconnectNotice.takeIf { _ -> it.btDisconnectedSeats.isNotEmpty() },
                 btPausedByDisconnect = false,
                 btDisconnectMessage = null,
                 isActionLocked = !myTurnNow,
@@ -709,10 +1129,14 @@ class HokmViewModel(
             )
         }
 
-        // Sync display-only timer on Bluetooth Guests (Host remains the sole authority for timeout auto-play)
-        if (TurnAutoPlaySelector.shouldRunTimerForState(rendered, isBluetoothMatch = true, btRoomMode = projected.roomMode)) {
-            val syncedRemaining = projected.turnRemainingMs ?: TurnTimerState.TURN_DURATION_MS
-            startTurnTimer(seat = rendered.currentTurn, initialRemainingMs = syncedRemaining, authoritative = false)
+        // Sync display-only 40s timer on Guests with server-reference clock-skew compensation
+        if (TurnAutoPlaySelector.shouldRunTimerForState(rendered, isBluetoothMatch = true, btRoomMode = projected.roomMode, aiReplacedSeats = aiSeats)) {
+            val rawRemaining = projected.turnRemainingMs ?: TurnTimerState.TURN_DURATION_MS
+            val skewElapsed = if (projected.serverTimestampMs > 0L) {
+                (System.currentTimeMillis() - projected.serverTimestampMs).coerceIn(0L, 4_000L)
+            } else 0L
+            val compensated = (rawRemaining - skewElapsed).coerceAtLeast(0L)
+            startTurnTimer(seat = rendered.currentTurn, initialRemainingMs = compensated, authoritative = false)
         } else {
             stopTurnTimer()
         }
@@ -735,6 +1159,12 @@ class HokmViewModel(
         } else {
             null
         }
+        val nowMs = System.currentTimeMillis()
+        val discMap = reconnectTracker.disconnectedRemainingMap(SystemClock.elapsedRealtime())
+        val discSec = discMap.values.minOrNull() ?: 0
+        val discNotice = if (discMap.isNotEmpty()) ReconnectGraceTracker.NOTICE_WAITING_PERSIAN else ui.btReconnectNotice
+        val aiSeats = reconnectTracker.allTakenOverSeats()
+        val hakemEvt = if (state.phase == GamePhase.CHOOSING_HOKM) lastHostHakemEventId else null
         btSeatToClient.forEach { (seat, clientId) ->
             val projected = ProjectedGameSnapshot.fromHostState(
                 state = state,
@@ -743,7 +1173,12 @@ class HokmViewModel(
                 roomMode = ui.btRoomMode,
                 onlineSeats = online,
                 lastTrumpCutEvent = trumpCutEvent,
-                turnRemainingMs = syncedTimerMs
+                turnRemainingMs = syncedTimerMs,
+                serverTimestampMs = nowMs,
+                hakemEventId = hakemEvt,
+                aiReplacedSeats = aiSeats,
+                disconnectedNotice = discNotice,
+                disconnectedCountdownSec = discSec
             )
             btManager.sendTo(clientId, BtMessageType.GAME_STATE_SYNC, projected.toPayload())
         }
@@ -768,12 +1203,16 @@ class HokmViewModel(
     fun selectBtRoomMode(mode: BtRoomMode) {
         audioManager.playTap()
         if (_uiState.value.btRoomMode == mode) return
+        if (_uiState.value.isBluetoothMatch) return
         btClientToSeat.clear()
         btSeatToClient.clear()
         btSeatMeta.clear()
+        reconnectTracker.reset()
+        val newRoomId = if (_uiState.value.btRole == BtLobbyRole.HOST) UUID.randomUUID().toString() else _uiState.value.btActiveRoomId
         _uiState.update {
             it.copy(
                 btRoomMode = mode,
+                btActiveRoomId = newRoomId,
                 btRemoteAvatarBitmaps = emptyMap(),
                 btRoomState = null
             )
@@ -784,10 +1223,23 @@ class HokmViewModel(
                 showToast("برای ایجاد اتاق بلوتوثی، اجازه دسترسی را صادر کنید")
                 return
             }
-            if (btManager.startHostRoom(maxClients = mode.maxRemoteClients)) {
+            if (btManager.startHostRoom(maxClients = mode.maxRemoteClients, roomInfoProvider = ::buildHostRoomInfoSnapshot)) {
                 rebuildAndBroadcastRoomState()
             }
         }
+    }
+
+    /**
+     * Host-only Bluetooth room target hand count selector (strictly 3, 5, or 7; default 7).
+     * Locked once the match begins. Does NOT modify Single Player settings.
+     */
+    fun selectBtTargetHands(hands: Int) {
+        val ui = _uiState.value
+        if (ui.btRole != BtLobbyRole.HOST || ui.isBluetoothMatch) return
+        if (hands !in BtRoomState.VALID_HAND_COUNTS) return
+        audioManager.playTap()
+        _uiState.update { it.copy(btRoomTargetHands = hands) }
+        rebuildAndBroadcastRoomState()
     }
 
     fun updateBtRoomName(name: String) {
@@ -811,14 +1263,17 @@ class HokmViewModel(
         btClientToSeat.clear()
         btSeatToClient.clear()
         btSeatMeta.clear()
+        reconnectTracker.reset()
         val mode = _uiState.value.btRoomMode
+        val newRoomId = UUID.randomUUID().toString()
         _uiState.update {
             it.copy(
                 btRole = BtLobbyRole.HOST,
+                btActiveRoomId = newRoomId,
                 btRemoteAvatarBitmaps = emptyMap()
             )
         }
-        if (btManager.startHostRoom(maxClients = mode.maxRemoteClients)) {
+        if (btManager.startHostRoom(maxClients = mode.maxRemoteClients, roomInfoProvider = ::buildHostRoomInfoSnapshot)) {
             rebuildAndBroadcastRoomState()
         }
     }
@@ -837,14 +1292,36 @@ class HokmViewModel(
         btClientToSeat.clear()
         btSeatToClient.clear()
         btSeatMeta.clear()
+        reconnectTracker.reset()
         _uiState.update {
             it.copy(
                 btRole = BtLobbyRole.GUEST,
+                btActiveRoomId = "",
                 btRemoteAvatarBitmaps = emptyMap(),
                 btRoomState = null
             )
         }
         btManager.startDiscovery()
+    }
+
+    fun connectToBtRoom(room: RoomInfoSnapshot) {
+        audioManager.playTap()
+        if (!btManager.hasConnectPermission()) {
+            btManager.reportPermissionDenied()
+            showToast("برای اتصال به اتاق، دسترسی بلوتوث را صادر کنید")
+            return
+        }
+        if (!btManager.isBluetoothEnabled()) {
+            showToast("بلوتوث خاموش است — ابتدا آن را فعال کنید")
+            return
+        }
+        val allowReconnectRoomId = _uiState.value.btActiveRoomId.takeIf { _uiState.value.isBluetoothMatch && it.isNotBlank() }
+        if (!room.canJoin && allowReconnectRoomId != room.roomId) {
+            showToast(if (room.isMatchStarted) "این بازی قبلاً شروع شده است" else "ظرفیت این اتاق تکمیل است")
+            return
+        }
+        _uiState.update { it.copy(btActiveRoomId = room.roomId, btRoomName = room.roomName, btRoomTargetHands = room.targetMatchPoints) }
+        btManager.connectToRoom(room, allowReconnectRoomId = allowReconnectRoomId)
     }
 
     fun connectToBtDevice(item: DiscoveredDeviceItem) {
@@ -910,10 +1387,14 @@ class HokmViewModel(
         val initial = engine.createNewMatch(
             gameMode = GameMode.BLUETOOTH_MULTIPLAYER,
             difficulty = difficulty,
-            targetMatchPoints = settings.targetMatchPoints,
+            targetMatchPoints = ui.btRoomTargetHands,
             seatProfiles = seatProfiles
         )
 
+        reconnectTracker.reset()
+        btSeatGraceJobs.values.forEach { it.cancel() }
+        btSeatGraceJobs.clear()
+        resetTransientEffectState()
         btManager.markInGame()
         btSeatToClient.forEach { (seat, clientId) ->
             btManager.sendTo(
@@ -922,6 +1403,8 @@ class HokmViewModel(
                 mapOf(
                     "pairing" to BtMatchPairing.COMPETITIVE.name,
                     "roomMode" to ui.btRoomMode.name,
+                    "roomId" to ui.btActiveRoomId,
+                    "targetHands" to ui.btRoomTargetHands.toString(),
                     "assignedSeat" to seat.name
                 )
             )
@@ -935,8 +1418,12 @@ class HokmViewModel(
                 btMySeat = PlayerSeat.SOUTH,
                 btHandCountsOverride = null,
                 btOnlineSeats = activeOnlineSeats(),
+                btDisconnectedSeats = emptyMap(),
+                btAiReplacedSeats = emptySet(),
+                btReconnectNotice = null,
                 btPausedByDisconnect = false,
                 btDisconnectMessage = null,
+                showLeaveRoomConfirm = false,
                 selectedCard = null,
                 isActionLocked = false,
                 showInGameMenu = false,
@@ -946,6 +1433,11 @@ class HokmViewModel(
         persistGame(initial)
         syncHostStateToAllGuests(initial)
         advanceGameFlow()
+    }
+
+    fun toggleLeaveRoomConfirm(show: Boolean) {
+        audioManager.playTap()
+        _uiState.update { it.copy(showLeaveRoomConfirm = show) }
     }
 
     fun retryBluetoothReconnect() {
@@ -962,25 +1454,45 @@ class HokmViewModel(
         btManager.attemptReconnect(isHost = _uiState.value.btRole == BtLobbyRole.HOST)
     }
 
-    fun leaveBluetoothSession() {
+    fun leaveBluetoothSession(returnToLobby: Boolean = false) {
         audioManager.playTap()
+        val snap = _uiState.value
+        val wasHost = snap.btRole == BtLobbyRole.HOST
+        val roomId = snap.btActiveRoomId
         flowJob?.cancel()
         stopTurnTimer()
-        btManager.disconnectAndReset()
+        btSeatGraceJobs.values.forEach { it.cancel() }
+        btSeatGraceJobs.clear()
+        btReconnectNoticeClearJob?.cancel()
+        reconnectTracker.reset()
+        if (snap.btRole != BtLobbyRole.NONE) {
+            btManager.sendLeaveAndDisconnect(
+                roomId = roomId,
+                playerId = myPlayerId,
+                isHostClosing = wasHost
+            )
+        } else {
+            btManager.disconnectAndReset()
+        }
         btClientToSeat.clear()
         btSeatToClient.clear()
         btSeatMeta.clear()
         _uiState.update {
             it.copy(
-                currentScreen = AppScreen.MENU,
+                currentScreen = if (returnToLobby) AppScreen.BLUETOOTH_LOBBY else AppScreen.MENU,
                 isBluetoothMatch = false,
                 btRole = BtLobbyRole.NONE,
                 btRoomState = null,
+                btActiveRoomId = "",
                 btRemoteAvatarBitmaps = emptyMap(),
                 btHandCountsOverride = null,
                 btOnlineSeats = emptySet(),
+                btDisconnectedSeats = emptyMap(),
+                btAiReplacedSeats = emptySet(),
+                btReconnectNotice = null,
                 btPausedByDisconnect = false,
                 btDisconnectMessage = null,
+                showLeaveRoomConfirm = false,
                 showInGameMenu = false
             )
         }
@@ -1025,40 +1537,31 @@ class HokmViewModel(
         when {
             current.showLastTrickDialog -> _uiState.update { it.copy(showLastTrickDialog = false) }
             current.showDifficultySheet -> _uiState.update { it.copy(showDifficultySheet = false) }
+            current.showLeaveRoomConfirm -> _uiState.update { it.copy(showLeaveRoomConfirm = false) }
             current.showInGameMenu -> _uiState.update { it.copy(showInGameMenu = false) }
             current.currentScreen == AppScreen.BLUETOOTH_LOBBY -> {
-                btManager.disconnectAndReset()
-                btClientToSeat.clear()
-                btSeatToClient.clear()
-                btSeatMeta.clear()
-                _uiState.update {
-                    it.copy(
-                        currentScreen = AppScreen.MENU,
-                        btRole = BtLobbyRole.NONE,
-                        btRoomState = null,
-                        btRemoteAvatarBitmaps = emptyMap()
-                    )
-                }
+                leaveBluetoothSession(returnToLobby = false)
             }
             current.currentScreen == AppScreen.GAME -> {
                 flowJob?.cancel()
                 stopTurnTimer()
                 persistCurrentGameAsync()
                 if (current.isBluetoothMatch) {
-                    btManager.disconnectAndReset()
-                    btClientToSeat.clear()
-                    btSeatToClient.clear()
-                    btSeatMeta.clear()
-                }
-                _uiState.update {
-                    it.copy(
-                        currentScreen = AppScreen.MENU,
-                        isBluetoothMatch = false,
-                        btHandCountsOverride = null,
-                        btOnlineSeats = emptySet(),
-                        btPausedByDisconnect = false,
-                        btDisconnectMessage = null
-                    )
+                    leaveBluetoothSession(returnToLobby = false)
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            currentScreen = AppScreen.MENU,
+                            isBluetoothMatch = false,
+                            btHandCountsOverride = null,
+                            btOnlineSeats = emptySet(),
+                            btDisconnectedSeats = emptyMap(),
+                            btAiReplacedSeats = emptySet(),
+                            btReconnectNotice = null,
+                            btPausedByDisconnect = false,
+                            btDisconnectMessage = null
+                        )
+                    }
                 }
             }
             current.currentScreen != AppScreen.MENU && current.currentScreen != AppScreen.SPLASH -> {
@@ -1325,27 +1828,38 @@ class HokmViewModel(
                 when (state.phase) {
                     GamePhase.DEALING_INITIAL -> {
                         _uiState.update { it.copy(isActionLocked = true) }
-                        repeat(3) {
+                        repeat(5) {
                             audioManager.playCardDeal()
-                            delay(anim.dealInitialMs / 3)
+                            delay(anim.dealInitialMs / 5)
                         }
                         val next = engine.finishInitialDeal(state)
-                        _uiState.update { it.copy(gameState = next, isActionLocked = false) }
+                        val hakemEventId = "hakem_h${next.handNumber}_${next.hakemSeat.name}"
+                        lastHostHakemEventId = hakemEventId
+                        _uiState.update { it.copy(gameState = next, isActionLocked = true) }
                         persistGame(next)
+                        triggerHakemCeremonyOnce(
+                            eventId = hakemEventId,
+                            hakemSeat = next.hakemSeat,
+                            hakemName = next.seatName(next.hakemSeat),
+                            handNumber = next.handNumber
+                        )
                         syncHostStateToAllGuests(next)
+                        delay(anim.hakemCeremonyMs)
+                        _uiState.update { it.copy(isActionLocked = false) }
                     }
 
                     GamePhase.CHOOSING_HOKM -> {
-                        if (isBtHost && state.currentTurn in remoteSeats) {
+                        val aiTaken = if (isBtHost) reconnectTracker.allTakenOverSeats() else emptySet()
+                        if (isBtHost && state.currentTurn in remoteSeats && state.currentTurn !in aiTaken) {
                             _uiState.update { it.copy(isActionLocked = true) }
                             syncHostStateToAllGuests(state)
                             break
                         }
-                        if (state.isHumanTurn()) {
+                        if (state.isHumanTurn() && state.currentTurn !in aiTaken) {
                             _uiState.update { it.copy(isActionLocked = false) }
                             break
                         } else {
-                            // Only reached when seat is an AI (Single Player or 2P+2AI)
+                            // Only reached when seat is an AI (Single Player, 2P+2AI, or post-30s AI takeover)
                             _uiState.update { it.copy(isActionLocked = true) }
                             delay(anim.hokmChooseAiMs)
                             val hand5 = state.hands[state.hakemSeat].orEmpty()
@@ -1361,9 +1875,9 @@ class HokmViewModel(
 
                     GamePhase.DEALING_REMAINING -> {
                         _uiState.update { it.copy(isActionLocked = true) }
-                        repeat(4) {
+                        repeat(6) {
                             audioManager.playCardDeal()
-                            delay(anim.dealRemainingMs / 4)
+                            delay(anim.dealRemainingMs / 6)
                         }
                         val next = engine.finishRemainingDeal(state)
                         _uiState.update { it.copy(gameState = next, isActionLocked = false) }
@@ -1372,19 +1886,24 @@ class HokmViewModel(
                     }
 
                     GamePhase.PLAYING -> {
-                        if (isBtHost && state.currentTurn in remoteSeats) {
+                        val aiTaken = if (isBtHost) reconnectTracker.allTakenOverSeats() else emptySet()
+                        if (isBtHost && state.currentTurn in remoteSeats && state.currentTurn !in aiTaken) {
                             _uiState.update { it.copy(isActionLocked = true) }
-                            startTurnTimer(state.currentTurn)
+                            if (state.currentTurn !in _uiState.value.btDisconnectedSeats) {
+                                startTurnTimer(state.currentTurn)
+                            } else {
+                                stopTurnTimer()
+                            }
                             syncHostStateToAllGuests(state)
                             break
                         }
-                        if (state.isHumanTurn()) {
+                        if (state.isHumanTurn() && state.currentTurn !in aiTaken) {
                             _uiState.update { it.copy(isActionLocked = false) }
                             startTurnTimer(state.currentTurn)
                             if (isBtHost) syncHostStateToAllGuests(state)
                             break
                         } else {
-                            // Only reached when seat is an AI (NEVER in 4P real Bluetooth mode!)
+                            // Only reached when seat is an AI (or after authoritative 30s AI takeover)
                             stopTurnTimer()
                             _uiState.update { it.copy(isActionLocked = true) }
                             delay(anim.aiThinkBaseMs + Random.nextLong(anim.aiThinkVarianceMs))
@@ -1545,7 +2064,7 @@ class HokmViewModel(
             stopTurnTimer()
             return
         }
-        if (!TurnAutoPlaySelector.shouldRunTimerForState(state, ui.isBluetoothMatch, ui.btRoomMode)) {
+        if (!TurnAutoPlaySelector.shouldRunTimerForState(state, ui.isBluetoothMatch, ui.btRoomMode, ui.btAiReplacedSeats)) {
             stopTurnTimer()
             return
         }
@@ -1626,7 +2145,7 @@ class HokmViewModel(
         val ui = _uiState.value
         val state = ui.gameState ?: return
         if (ui.currentScreen != AppScreen.GAME || ui.btPausedByDisconnect || ui.showInGameMenu) return
-        if (!TurnAutoPlaySelector.shouldRunTimerForState(state, ui.isBluetoothMatch, ui.btRoomMode)) {
+        if (!TurnAutoPlaySelector.shouldRunTimerForState(state, ui.isBluetoothMatch, ui.btRoomMode, ui.btAiReplacedSeats)) {
             stopTurnTimer()
             return
         }
@@ -1950,15 +2469,48 @@ class HokmViewModel(
         }
     }
 
+    private fun triggerHakemCeremonyOnce(
+        eventId: String,
+        hakemSeat: PlayerSeat,
+        hakemName: String,
+        handNumber: Int
+    ) {
+        if (eventId.isBlank() || !seenHakemEventIds.add(eventId)) return
+        while (seenHakemEventIds.size > 64) {
+            val first = seenHakemEventIds.iterator().next()
+            seenHakemEventIds.remove(first)
+        }
+        val event = HakemCeremonyEvent(
+            eventId = eventId,
+            hakemSeat = hakemSeat,
+            hakemName = hakemName,
+            handNumber = handNumber
+        )
+        hakemCeremonyJob?.cancel()
+        hakemCeremonyJob = viewModelScope.launch {
+            _uiState.update { it.copy(activeHakemCeremony = event) }
+            delay(animationController().hakemCeremonyMs)
+            _uiState.update { cur ->
+                if (cur.activeHakemCeremony?.eventId == eventId) {
+                    cur.copy(activeHakemCeremony = null)
+                } else cur
+            }
+        }
+    }
+
     private fun resetTransientEffectState() {
         trumpCutJob?.cancel()
+        hakemCeremonyJob?.cancel()
         cooldownTickJob?.cancel()
         reactionClearJobs.values.forEach { it.cancel() }
         reactionClearJobs.clear()
         reactionCooldownTracker.reset()
         seenTrumpCutEventIds.clear()
         seenHandResultEventIds.clear()
+        seenHakemEventIds.clear()
         lastHostTrumpCutEvent = null
+        lastHostHakemEventId = null
+        _uiState.update { it.copy(activeHakemCeremony = null) }
     }
 
     fun clearSavedGame() {
@@ -2014,7 +2566,10 @@ class HokmViewModel(
         super.onCleared()
         flowJob?.cancel()
         stopTurnTimer()
+        btSeatGraceJobs.values.forEach { it.cancel() }
+        btReconnectNoticeClearJob?.cancel()
         bannerJob?.cancel()
+        hakemCeremonyJob?.cancel()
         toastJob?.cancel()
         trumpCutJob?.cancel()
         cooldownTickJob?.cancel()

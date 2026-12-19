@@ -34,7 +34,14 @@ enum class BtMessageType {
     GAME_STATE_SYNC,
     PLAYER_REACTION,
     HEARTBEAT,
-    ERROR_REJECT
+    ERROR_REJECT,
+    ROOM_INFO_REQUEST,
+    ROOM_INFO_RESPONSE,
+    LEAVE_ROOM,
+    ROOM_CLOSED,
+    PLAYER_DISCONNECTED,
+    PLAYER_RECONNECTED,
+    AI_REPLACED
 }
 
 enum class BtConnectionStatus(val persianLabel: String) {
@@ -109,7 +116,7 @@ enum class BtMatchPairing(
 }
 
 /**
- * Snapshot of a player slot in the Bluetooth room lobby.
+ * Snapshot of a player slot in the Bluetooth room lobby or active match.
  */
 data class BtRoomPlayer(
     val seat: PlayerSeat,
@@ -118,8 +125,89 @@ data class BtRoomPlayer(
     val connected: Boolean,
     val isHost: Boolean = false,
     val isAi: Boolean = false,
-    val clientId: String? = null
+    val clientId: String? = null,
+    val playerId: String = "",
+    val disconnectedAtMs: Long? = null,
+    val replacedByAi: Boolean = false,
+    val reconnectRemainingSec: Int = 0
 )
+
+/**
+ * Lightweight room advertisement returned by a Host when probed over RFCOMM/SDP
+ * (`ROOM_INFO_REQUEST` -> `ROOM_INFO_RESPONSE`). Allows Guest devices to show the
+ * real room name, host, player count, target hand count, and status instead of
+ * raw Bluetooth device names.
+ */
+data class RoomInfoSnapshot(
+    val roomId: String,
+    val roomName: String,
+    val hostName: String,
+    val deviceAddress: String,
+    val deviceName: String,
+    val playerCount: Int,
+    val capacity: Int,
+    val targetMatchPoints: Int = BtRoomState.DEFAULT_HAND_COUNT,
+    val roomMode: BtRoomMode = BtRoomMode.TWO_PLAYER_AI,
+    val isMatchStarted: Boolean = false,
+    val isBonded: Boolean = false
+) {
+    val isFull: Boolean get() = playerCount >= capacity
+
+    val canJoin: Boolean get() = !isFull && !isMatchStarted
+
+    val statusPersian: String
+        get() = when {
+            isMatchStarted -> "در حال بازی"
+            isFull -> "تکمیل"
+            else -> "در انتظار بازیکن"
+        }
+
+    fun toPayload(): Map<String, String> = mapOf(
+        "roomId" to roomId,
+        "roomName" to roomName,
+        "hostName" to hostName,
+        "playerCount" to playerCount.toString(),
+        "capacity" to capacity.toString(),
+        "targetHands" to targetMatchPoints.toString(),
+        "roomMode" to roomMode.name,
+        "matchStarted" to isMatchStarted.toString()
+    )
+
+    companion object {
+        fun fromPayload(
+            map: Map<String, String>,
+            deviceAddress: String,
+            deviceName: String,
+            isBonded: Boolean
+        ): RoomInfoSnapshot? {
+            return runCatching {
+                val roomId = map["roomId"].orEmpty().trim()
+                if (roomId.isBlank()) return null
+                val mode = runCatching {
+                    BtRoomMode.valueOf(map["roomMode"] ?: BtRoomMode.TWO_PLAYER_AI.name)
+                }.getOrDefault(BtRoomMode.TWO_PLAYER_AI)
+                val capacity = (map["capacity"]?.toIntOrNull() ?: mode.capacity).coerceIn(2, 4)
+                val count = (map["playerCount"]?.toIntOrNull() ?: 1).coerceIn(0, capacity)
+                val hands = map["targetHands"]?.toIntOrNull()
+                    ?.takeIf { it in BtRoomState.VALID_HAND_COUNTS }
+                    ?: BtRoomState.DEFAULT_HAND_COUNT
+                RoomInfoSnapshot(
+                    roomId = roomId,
+                    roomName = map["roomName"].orEmpty().ifBlank { "اتاق حکم رویال" },
+                    hostName = map["hostName"].orEmpty().ifBlank { deviceName.ifBlank { "میزبان" } },
+                    deviceAddress = deviceAddress,
+                    deviceName = deviceName,
+                    playerCount = count,
+                    capacity = capacity,
+                    targetMatchPoints = hands,
+                    roomMode = mode,
+                    isMatchStarted = map["matchStarted"]?.toBoolean() ?: false,
+                    isBonded = isBonded
+                )
+            }.getOrNull()
+        }
+    }
+}
 
 /**
  * Full lobby snapshot broadcast by the Host to every connected phone in both 2P+2AI and 4P modes.
@@ -129,7 +217,10 @@ data class BtRoomState(
     val roomName: String,
     val hostName: String,
     val difficulty: Difficulty,
-    val players: List<BtRoomPlayer>
+    val players: List<BtRoomPlayer>,
+    val roomId: String = "",
+    val targetMatchPoints: Int = DEFAULT_HAND_COUNT,
+    val isMatchStarted: Boolean = false
 ) {
     val capacity: Int get() = roomMode.capacity
 
@@ -141,25 +232,47 @@ data class BtRoomState(
 
     fun toPayload(): Map<String, String> {
         val map = mutableMapOf<String, String>()
+        map["roomId"] = roomId
         map["roomMode"] = roomMode.name
         map["roomName"] = roomName
         map["hostName"] = hostName
         map["diff"] = difficulty.name
         map["capacity"] = capacity.toString()
+        map["targetHands"] = targetMatchPoints.toString()
+        map["matchStarted"] = isMatchStarted.toString()
         map["players"] = players.joinToString(";") { p ->
             val safeName = p.name.replace(";", " ").replace(",", " ")
-            "${p.seat.name},$safeName,${p.avatarId},${p.connected},${p.isHost},${p.isAi}"
+            val safePlayerId = p.playerId.replace(";", "").replace(",", "")
+            listOf(
+                p.seat.name,
+                safeName,
+                p.avatarId,
+                p.connected,
+                p.isHost,
+                p.isAi,
+                safePlayerId,
+                p.replacedByAi,
+                p.reconnectRemainingSec
+            ).joinToString(",")
         }
         return map
     }
 
     companion object {
+        val VALID_HAND_COUNTS: List<Int> = listOf(3, 5, 7)
+        const val DEFAULT_HAND_COUNT: Int = 7
+
         fun fromPayload(map: Map<String, String>): BtRoomState? {
             return runCatching {
                 val mode = BtRoomMode.valueOf(map["roomMode"] ?: BtRoomMode.TWO_PLAYER_AI.name)
+                val roomId = map["roomId"].orEmpty()
                 val roomName = map["roomName"].orEmpty().ifBlank { "اتاق حکم رویال" }
                 val hostName = map["hostName"].orEmpty().ifBlank { "میزبان" }
                 val diff = runCatching { Difficulty.valueOf(map["diff"].orEmpty()) }.getOrDefault(Difficulty.MEDIUM)
+                val targetHands = map["targetHands"]?.toIntOrNull()
+                    ?.takeIf { it in VALID_HAND_COUNTS }
+                    ?: DEFAULT_HAND_COUNT
+                val matchStarted = map["matchStarted"]?.toBoolean() ?: false
                 val rawPlayers = map["players"].orEmpty()
                 val players = if (rawPlayers.isBlank()) emptyList() else rawPlayers.split(';').mapNotNull { entry ->
                     val cols = entry.split(',')
@@ -170,10 +283,22 @@ data class BtRoomState(
                         avatarId = cols[2].toIntOrNull() ?: 0,
                         connected = cols[3].toBoolean(),
                         isHost = cols[4].toBoolean(),
-                        isAi = cols[5].toBoolean()
+                        isAi = cols[5].toBoolean(),
+                        playerId = cols.getOrNull(6).orEmpty(),
+                        replacedByAi = cols.getOrNull(7)?.toBoolean() ?: false,
+                        reconnectRemainingSec = cols.getOrNull(8)?.toIntOrNull() ?: 0
                     )
                 }
-                BtRoomState(mode, roomName, hostName, diff, players)
+                BtRoomState(
+                    roomMode = mode,
+                    roomName = roomName,
+                    hostName = hostName,
+                    difficulty = diff,
+                    players = players,
+                    roomId = roomId,
+                    targetMatchPoints = targetHands,
+                    isMatchStarted = matchStarted
+                )
             }.getOrNull()
         }
     }
@@ -313,7 +438,9 @@ class MessageDeduplicator(private val maxHistory: Int = 512) {
         if (
             envelope.type != BtMessageType.HEARTBEAT &&
             envelope.type != BtMessageType.RECONNECT &&
-            envelope.type != BtMessageType.PLAYER_REACTION
+            envelope.type != BtMessageType.PLAYER_REACTION &&
+            envelope.type != BtMessageType.ROOM_INFO_REQUEST &&
+            envelope.type != BtMessageType.LEAVE_ROOM
         ) {
             if (lastSeq != null && envelope.seq <= lastSeq) return false
             lastSeqBySender[senderKey] = envelope.seq
@@ -366,7 +493,12 @@ data class ProjectedGameSnapshot(
     val matchStartTimeMillis: Long,
     val statusMessage: String,
     val lastTrumpCutEvent: TrumpCutEvent? = null,
-    val turnRemainingMs: Long? = null
+    val turnRemainingMs: Long? = null,
+    val serverTimestampMs: Long = 0L,
+    val hakemEventId: String? = null,
+    val aiReplacedSeats: Set<PlayerSeat> = emptySet(),
+    val disconnectedNotice: String? = null,
+    val disconnectedCountdownSec: Int = 0
 ) {
     fun toPayload(): Map<String, String> {
         val map = mutableMapOf<String, String>()
@@ -417,6 +549,13 @@ data class ProjectedGameSnapshot(
             ).joinToString(",")
         }
         turnRemainingMs?.let { map["turnRemMs"] = it.coerceAtLeast(0L).toString() }
+        if (serverTimestampMs > 0L) map["srvTs"] = serverTimestampMs.toString()
+        hakemEventId?.takeIf { it.isNotBlank() }?.let { map["hakemEvt"] = it }
+        if (aiReplacedSeats.isNotEmpty()) {
+            map["aiSeats"] = aiReplacedSeats.joinToString(",") { it.name }
+        }
+        disconnectedNotice?.takeIf { it.isNotBlank() }?.let { map["discNotice"] = it }
+        if (disconnectedCountdownSec > 0) map["discSec"] = disconnectedCountdownSec.toString()
         return map
     }
 
@@ -428,7 +567,12 @@ data class ProjectedGameSnapshot(
             roomMode: BtRoomMode = BtRoomMode.TWO_PLAYER_AI,
             onlineSeats: Set<PlayerSeat> = emptySet(),
             lastTrumpCutEvent: TrumpCutEvent? = null,
-            turnRemainingMs: Long? = null
+            turnRemainingMs: Long? = null,
+            serverTimestampMs: Long = System.currentTimeMillis(),
+            hakemEventId: String? = null,
+            aiReplacedSeats: Set<PlayerSeat> = emptySet(),
+            disconnectedNotice: String? = null,
+            disconnectedCountdownSec: Int = 0
         ): ProjectedGameSnapshot {
             return ProjectedGameSnapshot(
                 viewerSeat = recipientSeat,
@@ -457,7 +601,12 @@ data class ProjectedGameSnapshot(
                 matchStartTimeMillis = state.matchStartTimeMillis,
                 statusMessage = state.statusMessage,
                 lastTrumpCutEvent = lastTrumpCutEvent,
-                turnRemainingMs = turnRemainingMs
+                turnRemainingMs = turnRemainingMs,
+                serverTimestampMs = serverTimestampMs,
+                hakemEventId = hakemEventId,
+                aiReplacedSeats = aiReplacedSeats,
+                disconnectedNotice = disconnectedNotice,
+                disconnectedCountdownSec = disconnectedCountdownSec
             )
         }
 
@@ -541,7 +690,15 @@ data class ProjectedGameSnapshot(
                             )
                         }.getOrNull()
                     },
-                    turnRemainingMs = map["turnRemMs"]?.toLongOrNull()?.coerceAtLeast(0L)
+                    turnRemainingMs = map["turnRemMs"]?.toLongOrNull()?.coerceAtLeast(0L),
+                    serverTimestampMs = map["srvTs"]?.toLongOrNull() ?: 0L,
+                    hakemEventId = map["hakemEvt"]?.takeIf { it.isNotBlank() },
+                    aiReplacedSeats = map["aiSeats"].orEmpty()
+                        .split(',')
+                        .mapNotNull { runCatching { PlayerSeat.valueOf(it) }.getOrNull() }
+                        .toSet(),
+                    disconnectedNotice = map["discNotice"]?.takeIf { it.isNotBlank() },
+                    disconnectedCountdownSec = map["discSec"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
                 )
             }.getOrNull()
         }

@@ -3,6 +3,7 @@ package com.example.hokm.ui.screens
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -138,7 +139,9 @@ fun GameTableScreen(
     animationIntensity: Float = 1.0f,
     reducedMotion: Boolean = false,
     onToggleReactionPicker: (Boolean) -> Unit = {},
-    onSelectReaction: (ReactionType) -> Unit = {}
+    onSelectReaction: (ReactionType) -> Unit = {},
+    onDismissLeaveRoom: () -> Unit = {},
+    onConfirmLeaveRoom: () -> Unit = onBackToMenu
 ) {
     val state = uiState.gameState ?: return
     val haptic = LocalHapticFeedback.current
@@ -215,6 +218,7 @@ fun GameTableScreen(
                 seat = partnerSeat,
                 cardCount = seatCardCount(partnerSeat),
                 isOnline = partnerSeat in uiState.btOnlineSeats,
+                isHakemHighlighted = uiState.activeHakemCeremony?.hakemSeat == partnerSeat,
                 overrideBitmap = remoteBitmapFor(partnerSeat),
                 turnTimer = if (uiState.turnTimer.activeSeat == partnerSeat) uiState.turnTimer else null,
                 modifier = Modifier
@@ -229,6 +233,7 @@ fun GameTableScreen(
                 cardCount = seatCardCount(rightSeat),
                 isRightSide = true,
                 isOnline = rightSeat in uiState.btOnlineSeats,
+                isHakemHighlighted = uiState.activeHakemCeremony?.hakemSeat == rightSeat,
                 overrideBitmap = remoteBitmapFor(rightSeat),
                 turnTimer = if (uiState.turnTimer.activeSeat == rightSeat) uiState.turnTimer else null,
                 modifier = Modifier
@@ -243,6 +248,7 @@ fun GameTableScreen(
                 cardCount = seatCardCount(leftSeat),
                 isRightSide = false,
                 isOnline = leftSeat in uiState.btOnlineSeats,
+                isHakemHighlighted = uiState.activeHakemCeremony?.hakemSeat == leftSeat,
                 overrideBitmap = remoteBitmapFor(leftSeat),
                 turnTimer = if (uiState.turnTimer.activeSeat == leftSeat) uiState.turnTimer else null,
                 modifier = Modifier
@@ -336,10 +342,51 @@ fun GameTableScreen(
             if (state.phase == GamePhase.DEALING_INITIAL || state.phase == GamePhase.DEALING_REMAINING) {
                 DealingDeckOverlay(
                     isRemaining = state.phase == GamePhase.DEALING_REMAINING,
+                    reducedMotion = reducedMotion,
+                    durationMs = if (state.phase == GamePhase.DEALING_REMAINING) {
+                        animController.dealRemainingMs
+                    } else {
+                        animController.dealInitialMs
+                    },
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(bottom = 72.dp)
+                        .zIndex(15f)
                 )
+            }
+
+            // --- 30-SECOND RECONNECT / AI TAKEOVER NOTICE BANNER ---
+            AnimatedVisibility(
+                visible = uiState.btReconnectNotice != null && !uiState.btPausedByDisconnect,
+                enter = fadeIn(tween(220)),
+                exit = fadeOut(tween(220)),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (isNarrow) 136.dp else 148.dp, start = 16.dp, end = 16.dp)
+                    .zIndex(26f)
+            ) {
+                val notice = uiState.btReconnectNotice.orEmpty()
+                val maxRemainingSec = uiState.btDisconnectedSeats.values.maxOrNull() ?: 0
+                val displayText = if (uiState.btDisconnectedSeats.isNotEmpty() && maxRemainingSec > 0) {
+                    "$notice (${maxRemainingSec.toPersianDigits()} ثانیه)"
+                } else {
+                    notice
+                }
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = ObsidianGreen.copy(alpha = 0.94f),
+                    border = BorderStroke(1.2.dp, GoldHighlight.copy(alpha = 0.85f)),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.testTag("bt_reconnect_notice_banner")
+                ) {
+                    Text(
+                        text = displayText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = GoldHighlight,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
             }
 
             // --- HOKM SELECTION OVERLAY (HUMAN HAKEM) ---
@@ -399,6 +446,7 @@ fun GameTableScreen(
                         size = 34.dp,
                         isActiveTurn = viewerIsActiveTurn,
                         isHakem = state.hakemSeat == viewerSeat,
+                        isHakemHighlighted = uiState.activeHakemCeremony?.hakemSeat == viewerSeat,
                         customAvatarPath = customPathFor(viewerSeat),
                         turnTimer = if (viewerIsActiveTurn && uiState.turnTimer.activeSeat == viewerSeat) uiState.turnTimer else null
                     )
@@ -483,6 +531,56 @@ fun GameTableScreen(
                                 style = MaterialTheme.typography.displayMedium,
                                 color = GoldHighlight
                             )
+                        }
+                    }
+                }
+            }
+
+            // --- HAKEM SELECTION CEREMONY BANNER ---
+            AnimatedVisibility(
+                visible = uiState.activeHakemCeremony != null && uiState.hokmBannerSuit == null,
+                enter = fadeIn(tween(240)) + scaleIn(
+                    initialScale = 0.82f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
+                ),
+                exit = fadeOut(tween(260)) + scaleOut(targetScale = 1.08f),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(bottom = 148.dp)
+                    .zIndex(21f)
+            ) {
+                uiState.activeHakemCeremony?.let { ceremony ->
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = ObsidianGreen.copy(alpha = 0.94f),
+                        border = BorderStroke(1.8.dp, GoldHighlight),
+                        shadowElevation = 20.dp,
+                        modifier = Modifier.testTag("hakem_ceremony_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WorkspacePremium,
+                                contentDescription = "تاج حاکم",
+                                tint = GoldHighlight,
+                                modifier = Modifier.size(30.dp)
+                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "حاکم انتخاب شد",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = GoldHighlight
+                                )
+                                Text(
+                                    text = ceremony.hakemName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = IvoryText
+                                )
+                            }
                         }
                     }
                 }
@@ -576,6 +674,13 @@ fun GameTableScreen(
                         }
                     }
                 }
+            }
+
+            if (uiState.showLeaveRoomConfirm) {
+                LeaveRoomConfirmDialog(
+                    onDismiss = onDismissLeaveRoom,
+                    onConfirm = onConfirmLeaveRoom
+                )
             }
         }
     }
@@ -757,6 +862,7 @@ private fun NorthSeatArea(
     seat: PlayerSeat,
     cardCount: Int,
     isOnline: Boolean = false,
+    isHakemHighlighted: Boolean = false,
     overrideBitmap: Bitmap? = null,
     turnTimer: TurnTimerState? = null,
     modifier: Modifier = Modifier
@@ -776,6 +882,7 @@ private fun NorthSeatArea(
                 size = 38.dp,
                 isActiveTurn = isTurn,
                 isHakem = isHakem,
+                isHakemHighlighted = isHakemHighlighted,
                 overrideBitmap = overrideBitmap,
                 turnTimer = if (isTurn) turnTimer else null
             )
@@ -834,6 +941,7 @@ private fun SideSeatArea(
     cardCount: Int,
     isRightSide: Boolean,
     isOnline: Boolean = false,
+    isHakemHighlighted: Boolean = false,
     overrideBitmap: Bitmap? = null,
     turnTimer: TurnTimerState? = null,
     modifier: Modifier = Modifier
@@ -849,6 +957,7 @@ private fun SideSeatArea(
             size = 38.dp,
             isActiveTurn = isTurn,
             isHakem = isHakem,
+            isHakemHighlighted = isHakemHighlighted,
             overrideBitmap = overrideBitmap,
             turnTimer = if (isTurn) turnTimer else null
         )
@@ -1018,13 +1127,93 @@ private fun CenterTrickArena(
 @Composable
 private fun DealingDeckOverlay(
     isRemaining: Boolean,
+    reducedMotion: Boolean = false,
+    durationMs: Long = 1480L,
     modifier: Modifier = Modifier
 ) {
+    val animProgress = remember(isRemaining, reducedMotion) { Animatable(0f) }
+    LaunchedEffect(isRemaining, reducedMotion, durationMs) {
+        if (!reducedMotion) {
+            animProgress.snapTo(0f)
+            animProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = durationMs.toInt().coerceIn(700, 2200),
+                    easing = FastOutSlowInEasing
+                )
+            )
+        }
+    }
+
+    val targets = remember {
+        listOf(
+            0f to 165f,    // South (viewer)
+            150f to 0f,    // East (right)
+            0f to -165f,   // North (partner)
+            -150f to 0f    // West (left)
+        )
+    }
+
     Column(
-        modifier = modifier,
+        modifier = modifier.testTag("dealing_deck_overlay"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.size(width = 320.dp, height = 340.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            // Subtle shadow under center royal deck
+            Box(
+                modifier = Modifier
+                    .size(width = 76.dp, height = 104.dp)
+                    .offset(y = 6.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black.copy(alpha = 0.28f))
+            )
+
+            // Flying staggered card backs from center deck to each seat
+            if (!reducedMotion) {
+                val p = animProgress.value
+                val totalFlights = if (isRemaining) 12 else 8
+                val startStep = if (isRemaining) 0.056f else 0.085f
+                for (idx in 0 until totalFlights) {
+                    val start = idx * startStep
+                    val span = 0.34f
+                    val localT = ((p - start) / span).coerceIn(0f, 1f)
+                    if (localT > 0.01f && localT < 0.99f) {
+                        val eased = FastOutSlowInEasing.transform(localT)
+                        val target = targets[idx % 4]
+                        val settleScale = if (localT > 0.80f) {
+                            1.0f - (localT - 0.80f) * 0.45f
+                        } else {
+                            0.90f + 0.14f * eased
+                        }
+                        val fadeAlpha = when {
+                            localT < 0.10f -> localT / 0.10f
+                            localT > 0.84f -> (1f - localT) / 0.16f
+                            else -> 1f
+                        }.coerceIn(0f, 1f)
+                        val rot = (if (idx % 2 == 0) 1f else -1f) * (10f * (1f - eased))
+
+                        PlayingCardBack(
+                            modifier = Modifier
+                                .width(54.dp)
+                                .graphicsLayer {
+                                    translationX = target.first * eased * density
+                                    translationY = target.second * eased * density
+                                    scaleX = settleScale
+                                    scaleY = settleScale
+                                    rotationZ = rot
+                                    alpha = fadeAlpha
+                                    shadowElevation = (12f - 4f * eased) * density
+                                },
+                            elevation = 8.dp
+                        )
+                    }
+                }
+            }
+
+            // Center deck stack
             PlayingCardBack(
                 modifier = Modifier
                     .width(68.dp)
@@ -1039,11 +1228,11 @@ private fun DealingDeckOverlay(
                 elevation = 12.dp
             )
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = ObsidianGreen.copy(alpha = 0.85f),
-            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.6f))
+            color = ObsidianGreen.copy(alpha = 0.88f),
+            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.65f))
         ) {
             Text(
                 text = if (isRemaining) "پخش ۸ کارت باقی‌مانده..." else "پخش ۵ کارت اولیه...",

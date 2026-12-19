@@ -42,33 +42,33 @@ class TurnTimerTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `turn timer constants and progress match exact 50 second rule`() {
-        assertEquals(50, TurnTimerState.TURN_DURATION_SECONDS)
-        assertEquals(50_000L, TurnTimerState.TURN_DURATION_MS)
+    fun `turn timer constants and progress match exact 40 second rule`() {
+        assertEquals(40, TurnTimerState.TURN_DURATION_SECONDS)
+        assertEquals(40_000L, TurnTimerState.TURN_DURATION_MS)
         assertEquals(5, TurnTimerState.COUNTDOWN_DISPLAY_THRESHOLD_SECONDS)
 
-        val full = TurnTimerState(PlayerSeat.SOUTH, 50_000L, 50_000L, isRunning = true)
+        val full = TurnTimerState(PlayerSeat.SOUTH, 40_000L, 40_000L, isRunning = true)
         assertEquals(1f, full.progress, 0.0001f)
-        assertEquals(50, full.remainingSecondsCeil)
+        assertEquals(40, full.remainingSecondsCeil)
 
-        val half = TurnTimerState(PlayerSeat.SOUTH, 25_000L, 50_000L, isRunning = true)
+        val half = TurnTimerState(PlayerSeat.SOUTH, 20_000L, 40_000L, isRunning = true)
         assertEquals(0.5f, half.progress, 0.0001f)
-        assertEquals(25, half.remainingSecondsCeil)
+        assertEquals(20, half.remainingSecondsCeil)
 
-        val empty = TurnTimerState(PlayerSeat.SOUTH, 0L, 50_000L, isRunning = true)
+        val empty = TurnTimerState(PlayerSeat.SOUTH, 0L, 40_000L, isRunning = true)
         assertEquals(0f, empty.progress, 0.0001f)
         assertEquals(0, empty.remainingSecondsCeil)
     }
 
     @Test
-    fun `color tiers progress green to gold to orange to red`() {
-        fun tierAt(ms: Long) = TurnTimerState(PlayerSeat.SOUTH, ms, 50_000L, isRunning = true).colorTier
+    fun `color tiers progress green 40-25 to gold 24-13 to orange 12-6 to red 5-0`() {
+        fun tierAt(ms: Long) = TurnTimerState(PlayerSeat.SOUTH, ms, 40_000L, isRunning = true).colorTier
 
-        assertEquals(TimerColorTier.GREEN, tierAt(50_000L))
-        assertEquals(TimerColorTier.GREEN, tierAt(31_000L))
-        assertEquals(TimerColorTier.GOLD, tierAt(30_000L))
-        assertEquals(TimerColorTier.GOLD, tierAt(16_000L))
-        assertEquals(TimerColorTier.ORANGE, tierAt(15_000L))
+        assertEquals(TimerColorTier.GREEN, tierAt(40_000L))
+        assertEquals(TimerColorTier.GREEN, tierAt(25_000L))
+        assertEquals(TimerColorTier.GOLD, tierAt(24_000L))
+        assertEquals(TimerColorTier.GOLD, tierAt(13_000L))
+        assertEquals(TimerColorTier.ORANGE, tierAt(12_000L))
         assertEquals(TimerColorTier.ORANGE, tierAt(6_000L))
         assertEquals(TimerColorTier.ORANGE, tierAt(5_001L))
         assertEquals(TimerColorTier.RED, tierAt(5_000L))
@@ -77,13 +77,13 @@ class TurnTimerTest {
     }
 
     @Test
-    fun `countdown digit is strictly hidden in first 45 seconds and shown only in final 5 seconds`() {
+    fun `countdown digit is strictly hidden in first 35 seconds and shown only in final 5 seconds`() {
         fun showAt(ms: Long, running: Boolean = true, seat: PlayerSeat? = PlayerSeat.SOUTH) =
-            TurnTimerState(seat, ms, 50_000L, isRunning = running).shouldShowCountdownNumber
+            TurnTimerState(seat, ms, 40_000L, isRunning = running).shouldShowCountdownNumber
 
-        assertFalse(showAt(50_000L))
-        assertFalse(showAt(45_000L))
-        assertFalse(showAt(30_000L))
+        assertFalse(showAt(40_000L))
+        assertFalse(showAt(35_000L))
+        assertFalse(showAt(25_000L))
         assertFalse(showAt(10_000L))
         assertFalse(showAt(6_000L))
         assertFalse(showAt(5_001L))
@@ -100,7 +100,7 @@ class TurnTimerTest {
     }
 
     @Test
-    fun `shouldRunTimerForState respects single player, 4p bluetooth, and 2p plus 2ai modes`() {
+    fun `shouldRunTimerForState respects single player, 4p bluetooth, 2p plus 2ai, and aiReplacedSeats`() {
         val spProfiles = mapOf(
             PlayerSeat.SOUTH to SeatProfile(PlayerSeat.SOUTH, "من", avatarId = 0, isHuman = true),
             PlayerSeat.EAST to SeatProfile(PlayerSeat.EAST, "ربات ۱", avatarId = 1, isHuman = false),
@@ -120,22 +120,39 @@ class TurnTimerTest {
         assertFalse(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(currentTurn = PlayerSeat.WEST), false, BtRoomMode.TWO_PLAYER_AI))
         assertFalse(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(phase = GamePhase.CHOOSING_HOKM, currentTurn = PlayerSeat.SOUTH), false, BtRoomMode.TWO_PLAYER_AI))
 
-        // Bluetooth 4P Real: all 4 human seats
+        // Bluetooth 4P Real: all 4 human seats unless replaced by AI
+        val bt4pProfiles = PlayerSeat.entries.associateWith {
+            SeatProfile(it, it.name, avatarId = it.ordinal, isHuman = true)
+        }
         PlayerSeat.entries.forEach { seat ->
             assertTrue(
                 TurnAutoPlaySelector.shouldRunTimerForState(
-                    baseSp.copy(gameMode = GameMode.BLUETOOTH_MULTIPLAYER, currentTurn = seat),
+                    baseSp.copy(gameMode = GameMode.BLUETOOTH_MULTIPLAYER, seatProfiles = bt4pProfiles, currentTurn = seat),
                     isBluetoothMatch = true,
                     btRoomMode = BtRoomMode.FOUR_PLAYER_REAL
                 )
             )
+            assertFalse(
+                TurnAutoPlaySelector.shouldRunTimerForState(
+                    baseSp.copy(gameMode = GameMode.BLUETOOTH_MULTIPLAYER, seatProfiles = bt4pProfiles, currentTurn = seat),
+                    isBluetoothMatch = true,
+                    btRoomMode = BtRoomMode.FOUR_PLAYER_REAL,
+                    aiReplacedSeats = setOf(seat)
+                )
+            )
         }
 
-        // Bluetooth 2P + 2AI: only Host SOUTH and Guest EAST
-        assertTrue(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(currentTurn = PlayerSeat.SOUTH), true, BtRoomMode.TWO_PLAYER_AI))
-        assertTrue(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(currentTurn = PlayerSeat.EAST), true, BtRoomMode.TWO_PLAYER_AI))
-        assertFalse(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(currentTurn = PlayerSeat.NORTH), true, BtRoomMode.TWO_PLAYER_AI))
-        assertFalse(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(currentTurn = PlayerSeat.WEST), true, BtRoomMode.TWO_PLAYER_AI))
+        // Bluetooth 2P + 2AI: only Host SOUTH and Guest EAST (both human)
+        val bt2pProfiles = mapOf(
+            PlayerSeat.SOUTH to SeatProfile(PlayerSeat.SOUTH, "میزبان", avatarId = 0, isHuman = true),
+            PlayerSeat.EAST to SeatProfile(PlayerSeat.EAST, "مهمان", avatarId = 1, isHuman = true),
+            PlayerSeat.NORTH to SeatProfile(PlayerSeat.NORTH, "یار هوش", avatarId = 2, isHuman = false),
+            PlayerSeat.WEST to SeatProfile(PlayerSeat.WEST, "حریف هوش", avatarId = 3, isHuman = false)
+        )
+        assertTrue(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(seatProfiles = bt2pProfiles, currentTurn = PlayerSeat.SOUTH), true, BtRoomMode.TWO_PLAYER_AI))
+        assertTrue(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(seatProfiles = bt2pProfiles, currentTurn = PlayerSeat.EAST), true, BtRoomMode.TWO_PLAYER_AI))
+        assertFalse(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(seatProfiles = bt2pProfiles, currentTurn = PlayerSeat.NORTH), true, BtRoomMode.TWO_PLAYER_AI))
+        assertFalse(TurnAutoPlaySelector.shouldRunTimerForState(baseSp.copy(seatProfiles = bt2pProfiles, currentTurn = PlayerSeat.WEST), true, BtRoomMode.TWO_PLAYER_AI))
     }
 
     @Test
@@ -199,14 +216,14 @@ class TurnTimerTest {
     }
 
     @Test
-    fun `avatar badge hides countdown digit in first 45 seconds and shows ring only`() {
+    fun `avatar badge hides countdown digit in first 35 seconds and shows ring only`() {
         composeRule.setContent {
             HokmProTheme {
                 AvatarBadge(
                     avatarId = 0,
                     size = 44.dpSizeOrDefault(),
                     isActiveTurn = true,
-                    turnTimer = TurnTimerState(PlayerSeat.SOUTH, remainingMs = 45_000L, isRunning = true)
+                    turnTimer = TurnTimerState(PlayerSeat.SOUTH, remainingMs = 35_000L, isRunning = true)
                 )
             }
         }

@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
 import androidx.compose.material.icons.rounded.BluetoothSearching
@@ -52,6 +53,7 @@ import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -85,6 +87,7 @@ import com.example.hokm.bluetooth.BtRoomMode
 import com.example.hokm.bluetooth.BtRoomPlayer
 import com.example.hokm.bluetooth.BtRoomState
 import com.example.hokm.bluetooth.DiscoveredDeviceItem
+import com.example.hokm.bluetooth.RoomInfoSnapshot
 import com.example.hokm.engine.Difficulty
 import com.example.hokm.engine.PlayerSeat
 import com.example.hokm.engine.toPersianDigits
@@ -133,6 +136,16 @@ fun BluetoothLobbyScreen(
     onStartMatchAsHost: () -> Unit,
     onRetryConnect: () -> Unit,
     onBack: () -> Unit,
+    targetHands: Int = BtRoomState.DEFAULT_HAND_COUNT,
+    isMatchStarted: Boolean = false,
+    discoveredRooms: List<RoomInfoSnapshot> = emptyList(),
+    isProbingRooms: Boolean = false,
+    showLeaveRoomConfirm: Boolean = false,
+    onSelectTargetHands: (Int) -> Unit = {},
+    onConnectRoom: (RoomInfoSnapshot) -> Unit = {},
+    onRequestLeaveRoom: () -> Unit = {},
+    onDismissLeaveRoom: () -> Unit = {},
+    onConfirmLeaveRoom: () -> Unit = {},
     permissionErrorMessage: String? = null,
     onCheckBluetoothEnabled: () -> Boolean = { isBluetoothEnabled },
     onRefreshBluetoothState: () -> Unit = {},
@@ -296,7 +309,9 @@ fun BluetoothLobbyScreen(
         roomName = roomName,
         hostName = playerName.ifBlank { "میزبان" },
         difficulty = difficulty,
-        players = buildPlaceholderPlayers(roomMode, playerName.ifBlank { "میزبان" }, playerAvatarId)
+        players = buildPlaceholderPlayers(roomMode, playerName.ifBlank { "میزبان" }, playerAvatarId),
+        targetMatchPoints = targetHands,
+        isMatchStarted = isMatchStarted
     )
 
     SubScreenScaffold(title = "بازی بلوتوثی", onBack = onBack) {
@@ -544,6 +559,45 @@ fun BluetoothLobbyScreen(
                             }
                         }
 
+                        // --- Target Hand Count Selector (Bluetooth Create Room ONLY: 3, 5, 7 hands; default 7) ---
+                        Text(
+                            text = "تعداد دست‌های بازی",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = GoldHighlight,
+                            modifier = Modifier.testTag("bt_target_hands_label")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BtRoomState.VALID_HAND_COUNTS.forEach { hands ->
+                                val selected = targetHands == hands
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("bt_target_hands_$hands"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) RoyalGold.copy(alpha = 0.22f) else DeepEmerald,
+                                    border = BorderStroke(
+                                        width = if (selected) 2.dp else 1.dp,
+                                        color = if (selected) GoldHighlight else RoyalGold.copy(alpha = 0.28f)
+                                    ),
+                                    enabled = !isMatchStarted,
+                                    onClick = { onSelectTargetHands(hands) }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${hands.toPersianDigits()} دست",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) GoldHighlight else IvoryText,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         val canStart = effectiveRoomState.canStartMatch
                         val remaining = (effectiveRoomState.capacity - effectiveRoomState.connectedHumanCount).coerceAtLeast(0)
                         Button(
@@ -570,6 +624,11 @@ fun BluetoothLobbyScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+
+                        LeaveRoomButton(
+                            onClick = onRequestLeaveRoom,
+                            testTag = "bt_host_leave_room_button"
+                        )
                     }
                 }
             }
@@ -598,13 +657,17 @@ fun BluetoothLobbyScreen(
                                 border = BorderStroke(1.dp, SuccessEmerald)
                             ) {
                                 Text(
-                                    text = "متصل به اتاق «${roomState.roomName}» — منتظر شروع بازی توسط میزبان (${roomState.hostName})...",
+                                    text = "متصل به اتاق «${roomState.roomName}» (${roomState.targetMatchPoints.toPersianDigits()} دست) — منتظر شروع بازی توسط میزبان (${roomState.hostName})...",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = SuccessEmerald,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier.fillMaxWidth().padding(12.dp)
                                 )
                             }
+                            LeaveRoomButton(
+                                onClick = onRequestLeaveRoom,
+                                testTag = "bt_guest_leave_room_button"
+                            )
                         } else {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -612,7 +675,7 @@ fun BluetoothLobbyScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "دستگاه‌های در دسترس (${discoveredDevices.size.toPersianDigits()})",
+                                    text = "اتاق‌های بازی پیدا‌شده (${discoveredRooms.size.toPersianDigits()})",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = GoldHighlight
                                 )
@@ -628,20 +691,25 @@ fun BluetoothLobbyScreen(
                                 }
                             }
 
-                            if (discoveredDevices.isEmpty()) {
+                            if (discoveredRooms.isEmpty()) {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 22.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        if (status == BtConnectionStatus.SEARCHING) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        if (status == BtConnectionStatus.SEARCHING || isProbingRooms) {
                                             CircularProgressIndicator(color = GoldHighlight, modifier = Modifier.size(30.dp), strokeWidth = 3.dp)
-                                            Spacer(modifier = Modifier.height(8.dp))
+                                            Text(
+                                                text = if (isProbingRooms) "در حال دریافت اطلاعات اتاق‌ها..." else "در حال جستجوی اتاق‌های فعال اطراف...",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = GoldHighlight,
+                                                textAlign = TextAlign.Center
+                                            )
                                         }
                                         Text(
-                                            text = "مطمئن شوید میزبان گزینه «ایجاد اتاق» را زده و قابل شناسایی است.",
+                                            text = "مطمئن شوید میزبان «ایجاد اتاق» را زده و گوشی او قابل شناسایی است. نیازی به جفت‌سازی قبلی نیست و تأیید استاندارد اندروید هنگام اتصال نمایش داده می‌شود.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = IvoryTextMuted,
                                             textAlign = TextAlign.Center
@@ -649,15 +717,25 @@ fun BluetoothLobbyScreen(
                                     }
                                 }
                             } else {
-                                discoveredDevices.forEach { device ->
+                                discoveredRooms.forEach { room ->
+                                    val canJoin = room.canJoin
+                                    val statusColor = when {
+                                        room.isMatchStarted -> DangerRed
+                                        room.isFull -> Color(0xFFFFB74D)
+                                        else -> SuccessEmerald
+                                    }
                                     Surface(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .testTag("bt_device_${device.address}"),
+                                            .testTag("bt_room_${room.roomId}"),
                                         shape = RoundedCornerShape(14.dp),
                                         color = DeepEmerald,
-                                        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.3f)),
-                                        onClick = { runWithBtChecks { onConnectDevice(device) } }
+                                        border = BorderStroke(
+                                            width = if (canJoin) 1.2.dp else 0.8.dp,
+                                            color = if (canJoin) RoyalGold.copy(alpha = 0.55f) else IvoryTextMuted.copy(alpha = 0.25f)
+                                        ),
+                                        enabled = canJoin,
+                                        onClick = { runWithBtChecks { onConnectRoom(room) } }
                                     ) {
                                         Row(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -665,19 +743,50 @@ fun BluetoothLobbyScreen(
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                                Icon(Icons.Rounded.Smartphone, contentDescription = null, tint = GoldHighlight)
+                                                Icon(
+                                                    imageVector = Icons.Rounded.MeetingRoom,
+                                                    contentDescription = null,
+                                                    tint = if (canJoin) GoldHighlight else IvoryTextMuted
+                                                )
                                                 Spacer(modifier = Modifier.width(10.dp))
-                                                Column {
-                                                    Text(device.name, style = MaterialTheme.typography.titleSmall, color = IvoryText)
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Text(
-                                                        text = if (device.isBonded) "جفت‌شده • ${device.address}" else device.address,
+                                                        text = room.roomName,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        color = if (canJoin) IvoryText else IvoryTextMuted,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    Text(
+                                                        text = "میزبان: ${room.hostName} • ${room.playerCount.toPersianDigits()}/${room.capacity.toPersianDigits()} نفر • ${room.targetMatchPoints.toPersianDigits()} دست",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = IvoryTextMuted
                                                     )
+                                                    Text(
+                                                        text = room.statusPersian,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = statusColor,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
                                                 }
                                             }
-                                            Text("اتصال", style = MaterialTheme.typography.labelMedium, color = GoldHighlight)
+                                            Text(
+                                                text = if (canJoin) "پیوستن" else "بسته",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (canJoin) GoldHighlight else IvoryTextMuted,
+                                                fontWeight = FontWeight.Bold
+                                            )
                                         }
+                                    }
+                                }
+                                if (isProbingRooms) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(color = GoldHighlight, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("در حال بررسی دستگاه‌های دیگر...", style = MaterialTheme.typography.labelSmall, color = IvoryTextMuted)
                                     }
                                 }
                             }
@@ -720,6 +829,93 @@ fun BluetoothLobbyScreen(
             }
         }
     }
+
+    if (showLeaveRoomConfirm) {
+        LeaveRoomConfirmDialog(
+            onDismiss = onDismissLeaveRoom,
+            onConfirm = onConfirmLeaveRoom
+        )
+    }
+}
+
+@Composable
+fun LeaveRoomButton(
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier
+) {
+    OutlinedButton(
+        onClick = onClick,
+        border = BorderStroke(1.2.dp, DangerRed.copy(alpha = 0.65f)),
+        shape = RoundedCornerShape(14.dp),
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = DangerRed.copy(alpha = 0.12f),
+            contentColor = Color(0xFFFF8F9B)
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag(testTag)
+    ) {
+        Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, modifier = Modifier.size(20.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "خروج از اتاق",
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
+@Composable
+fun LeaveRoomConfirmDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = EmeraldSurface,
+        titleContentColor = GoldHighlight,
+        textContentColor = IvoryText,
+        title = {
+            Text(
+                text = "خروج از اتاق",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = GoldHighlight
+            )
+        },
+        text = {
+            Text(
+                text = "آیا مطمئن هستید که می‌خواهید از اتاق خارج شوید؟",
+                style = MaterialTheme.typography.bodyMedium,
+                color = IvoryText
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = DangerRed,
+                    contentColor = IvoryText
+                ),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.height(48.dp).testTag("bt_leave_confirm_button")
+            ) {
+                Text("خروج از اتاق", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.55f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.height(48.dp).testTag("bt_leave_cancel_button")
+            ) {
+                Text("انصراف", color = GoldHighlight)
+            }
+        }
+    )
 }
 
 @Composable
@@ -822,9 +1018,10 @@ private fun RoomRosterCard(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "میزبان: ${roomState.hostName}  •  ظرفیت: ${roomState.capacity.toPersianDigits()} نفر",
+                        text = "میزبان: ${roomState.hostName}  •  ظرفیت: ${roomState.capacity.toPersianDigits()} نفر  •  ${roomState.targetMatchPoints.toPersianDigits()} دست",
                         style = MaterialTheme.typography.labelSmall,
-                        color = IvoryTextMuted
+                        color = IvoryTextMuted,
+                        modifier = Modifier.testTag("bt_room_target_hands_display")
                     )
                 }
                 Surface(

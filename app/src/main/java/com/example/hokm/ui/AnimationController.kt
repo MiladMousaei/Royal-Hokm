@@ -17,8 +17,9 @@ class AnimationController(
 
     val safeIntensity: Float get() = intensityMultiplier.coerceIn(0.4f, 1.5f)
 
-    val dealInitialMs: Long get() = scaled(680L)
-    val dealRemainingMs: Long get() = scaled(640L)
+    val dealInitialMs: Long get() = scaled(1480L)
+    val dealRemainingMs: Long get() = scaled(1560L)
+    val hakemCeremonyMs: Long get() = scaled(1650L)
     val aiThinkBaseMs: Long get() = scaled(460L)
     val aiThinkVarianceMs: Long get() = scaled(260L)
     val hokmChooseAiMs: Long get() = scaled(880L)
