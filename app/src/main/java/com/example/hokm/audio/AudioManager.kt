@@ -11,8 +11,10 @@ import android.os.Build
 import com.example.R
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.exp
@@ -34,13 +36,30 @@ class AudioManager(
 
     private val musicLock = Any()
     private var mediaPlayer: MediaPlayer? = null
+    private var volumeFadeJob: Job? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var hasAudioFocus: Boolean = false
     private var pausedByTransientFocusLoss: Boolean = false
     private var isReleased: Boolean = false
 
+    @Volatile
+    private var isInGameMode: Boolean = false
+
+    @Volatile
+    private var isDuckedBySystem: Boolean = false
+
+    @Volatile
+    internal var currentMusicVolume: Float = NORMAL_MUSIC_VOLUME
+        private set
+
     private val systemAudioManager: AndroidAudioManager? by lazy {
         context?.getSystemService(Context.AUDIO_SERVICE) as? AndroidAudioManager
+    }
+
+    private fun targetMusicVolume(): Float = when {
+        isDuckedBySystem -> DUCKED_MUSIC_VOLUME
+        isInGameMode -> IN_GAME_MUSIC_VOLUME
+        else -> NORMAL_MUSIC_VOLUME
     }
 
     private val focusChangeListener = AndroidAudioManager.OnAudioFocusChangeListener { change ->
@@ -49,7 +68,9 @@ class AudioManager(
             when (change) {
                 AndroidAudioManager.AUDIOFOCUS_GAIN -> {
                     hasAudioFocus = true
-                    mediaPlayer?.setVolume(NORMAL_MUSIC_VOLUME, NORMAL_MUSIC_VOLUME)
+                    isDuckedBySystem = false
+                    val target = targetMusicVolume()
+                    applyMusicVolumeSmoothlyLocked(target)
                     if (pausedByTransientFocusLoss && musicEnabled && appInForeground) {
                         pausedByTransientFocusLoss = false
                         runCatching {
@@ -58,7 +79,8 @@ class AudioManager(
                     }
                 }
                 AndroidAudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                    mediaPlayer?.setVolume(DUCKED_MUSIC_VOLUME, DUCKED_MUSIC_VOLUME)
+                    isDuckedBySystem = true
+                    applyMusicVolumeLocked(DUCKED_MUSIC_VOLUME)
                 }
                 AndroidAudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                     pausedByTransientFocusLoss = mediaPlayer?.isPlaying == true
@@ -155,6 +177,24 @@ class AudioManager(
 
     fun playTap() = playPcmIfEnabled(clickBuffer)
 
+    fun setInGameMode(inGame: Boolean) {
+        synchronized(musicLock) {
+            if (isInGameMode == inGame) return
+            isInGameMode = inGame
+            if (isReleased) return
+            val target = targetMusicVolume()
+            if (mediaPlayer != null && musicEnabled && appInForeground) {
+                applyMusicVolumeSmoothlyLocked(target)
+            } else {
+                volumeFadeJob?.cancel()
+                volumeFadeJob = null
+                currentMusicVolume = target
+            }
+        }
+    }
+
+    internal fun isInGameMusicMode(): Boolean = isInGameMode
+
     fun onForeground() {
         appInForeground = true
         if (musicEnabled) startOrResumeMusic()
@@ -216,8 +256,9 @@ class AudioManager(
 
             val existing = mediaPlayer
             if (existing != null) {
+                val target = targetMusicVolume()
                 runCatching {
-                    existing.setVolume(NORMAL_MUSIC_VOLUME, NORMAL_MUSIC_VOLUME)
+                    applyMusicVolumeLocked(target)
                     if (!existing.isPlaying) existing.start()
                 }.onFailure {
                     releasePlayerLocked()
@@ -227,6 +268,7 @@ class AudioManager(
 
             // Create exactly one looping MediaPlayer instance backed by R.raw.bg_music_persian_royal
             runCatching {
+                val target = targetMusicVolume()
                 val player = MediaPlayer()
                 val afd = ctx.resources.openRawResourceFd(R.raw.bg_music_persian_royal)
                 afd.use {
@@ -234,7 +276,8 @@ class AudioManager(
                 }
                 player.setAudioAttributes(musicAudioAttributes())
                 player.isLooping = true
-                player.setVolume(NORMAL_MUSIC_VOLUME, NORMAL_MUSIC_VOLUME)
+                player.setVolume(target, target)
+                currentMusicVolume = target
                 player.setOnErrorListener { _, _, _ ->
                     synchronized(musicLock) {
                         releasePlayerLocked()
@@ -267,7 +310,43 @@ class AudioManager(
         }
     }
 
+    private fun applyMusicVolumeLocked(volume: Float) {
+        volumeFadeJob?.cancel()
+        volumeFadeJob = null
+        val clamped = volume.coerceIn(0f, 1f)
+        currentMusicVolume = clamped
+        runCatching { mediaPlayer?.setVolume(clamped, clamped) }
+    }
+
+    private fun applyMusicVolumeSmoothlyLocked(target: Float) {
+        volumeFadeJob?.cancel()
+        val safeTarget = target.coerceIn(0f, 1f)
+        val start = currentMusicVolume.coerceIn(0f, 1f)
+        if (kotlin.math.abs(safeTarget - start) < 0.005f) {
+            applyMusicVolumeLocked(safeTarget)
+            return
+        }
+        val steps = FADE_STEPS
+        val stepDelayMs = FADE_DURATION_MS / steps
+        volumeFadeJob = scope.launch {
+            for (i in 1..steps) {
+                delay(stepDelayMs)
+                val fraction = i.toFloat() / steps.toFloat()
+                // Smooth cosine-like ease-in-out approximation (cubic smoothstep)
+                val eased = fraction * fraction * (3f - 2f * fraction)
+                val v = (start + (safeTarget - start) * eased).coerceIn(0f, 1f)
+                synchronized(musicLock) {
+                    if (isReleased || targetMusicVolume() != safeTarget) return@launch
+                    currentMusicVolume = v
+                    runCatching { mediaPlayer?.setVolume(v, v) }
+                }
+            }
+        }
+    }
+
     private fun releasePlayerLocked() {
+        volumeFadeJob?.cancel()
+        volumeFadeJob = null
         val player = mediaPlayer ?: return
         mediaPlayer = null
         runCatching {
@@ -281,7 +360,10 @@ class AudioManager(
 
     companion object {
         const val NORMAL_MUSIC_VOLUME = 0.36f
+        const val IN_GAME_MUSIC_VOLUME = 0.23f // ~64% of menu volume (within requested 60-70%)
         const val DUCKED_MUSIC_VOLUME = 0.10f
+        private const val FADE_DURATION_MS = 640L
+        private const val FADE_STEPS = 16
     }
 
     private fun playPcmIfEnabled(samples: ShortArray) {

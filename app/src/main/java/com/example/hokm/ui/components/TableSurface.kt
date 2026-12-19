@@ -41,61 +41,49 @@ fun HokmTableBackground(
             val center = Offset(w / 2f, h * 0.46f)
             val maxDim = maxOf(w, h)
 
-            // 1. Outer rail (mahogany, leather, or dark brushed metal)
+            // 1. Full edge-to-edge royal baize / leather / wood background (zero outer side/top/bottom gaps)
             drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(theme.railDark, theme.railLight, theme.railDark)
-                )
-            )
-
-            // 2. Inset baize / leather / wood playing field
-            val inset = minOf(w, h) * 0.022f
-            val railRadius = CornerRadius(inset * 2.1f, inset * 2.1f)
-            drawRoundRect(
                 brush = Brush.radialGradient(
                     colors = listOf(theme.feltCenter, theme.feltMid, theme.feltEdge),
                     center = center,
-                    radius = maxDim * 0.68f
+                    radius = maxDim * 0.72f
                 ),
-                topLeft = Offset(inset, inset),
-                size = Size(w - inset * 2f, h - inset * 2f),
-                cornerRadius = railRadius
+                topLeft = Offset.Zero,
+                size = Size(w, h)
             )
 
-            // 3. Theme-specific procedural texture grain
+            // 2. Theme-specific procedural texture grain extending edge-to-edge
             when {
                 theme.isLeatherStyle -> {
-                    // Subtle diamond quilted leather stitching
                     val step = (minOf(w, h) / 16f).coerceAtLeast(24f)
                     val stitchColor = Color.White.copy(alpha = 0.032f)
                     var gx = -h
                     while (gx < w + h) {
                         drawLine(
                             color = stitchColor,
-                            start = Offset(gx, inset),
-                            end = Offset(gx + h * 0.55f, h - inset),
+                            start = Offset(gx, 0f),
+                            end = Offset(gx + h * 0.55f, h),
                             strokeWidth = 1f
                         )
                         drawLine(
                             color = stitchColor,
-                            start = Offset(gx + h * 0.55f, inset),
-                            end = Offset(gx, h - inset),
+                            start = Offset(gx + h * 0.55f, 0f),
+                            end = Offset(gx, h),
                             strokeWidth = 1f
                         )
                         gx += step
                     }
                 }
                 theme.isWoodStyle -> {
-                    // Smooth horizontal mahogany wood planks grain
                     val step = (h / 26f).coerceAtLeast(18f)
-                    var gy = inset
+                    var gy = 0f
                     var idx = 0
-                    while (gy < h - inset) {
+                    while (gy < h) {
                         val grainAlpha = if (idx % 3 == 0) 0.055f else 0.025f
                         drawLine(
                             color = Color(0xFF1A0B04).copy(alpha = grainAlpha),
-                            start = Offset(inset, gy),
-                            end = Offset(w - inset, gy + (if (idx % 2 == 0) 3f else -3f)),
+                            start = Offset(0f, gy),
+                            end = Offset(w, gy + (if (idx % 2 == 0) 3f else -3f)),
                             strokeWidth = if (idx % 4 == 0) 2.2f else 1.2f
                         )
                         gy += step
@@ -103,15 +91,14 @@ fun HokmTableBackground(
                     }
                 }
                 else -> {
-                    // Soft woven velvet micro-diagonal felt texture
-                    val weaveAlpha = 0.025f
+                    val weaveAlpha = 0.026f
                     val step = (minOf(w, h) / 28f).coerceAtLeast(16f)
                     var gx = -h
                     while (gx < w + h) {
                         drawLine(
                             color = Color.White.copy(alpha = weaveAlpha),
-                            start = Offset(gx, inset),
-                            end = Offset(gx + h * 0.45f, h - inset),
+                            start = Offset(gx, 0f),
+                            end = Offset(gx + h * 0.45f, h),
                             strokeWidth = 1f
                         )
                         gx += step
@@ -119,20 +106,22 @@ fun HokmTableBackground(
                 }
             }
 
-            // 4. Outer inlaid brass/gold trim border
+            // 3. Delicate ornamental inlaid gold hairline (purely decorative, felt fills 100% edge-to-edge)
+            val hairlineInset = minOf(w, h) * 0.018f
+            val hairlineRadius = CornerRadius(hairlineInset * 2f, hairlineInset * 2f)
             drawRoundRect(
-                color = theme.trimAccent.copy(alpha = 0.36f),
-                topLeft = Offset(inset, inset),
-                size = Size(w - inset * 2f, h - inset * 2f),
-                cornerRadius = railRadius,
-                style = Stroke(width = 2.5f)
+                color = theme.trimAccent.copy(alpha = 0.22f),
+                topLeft = Offset(hairlineInset, hairlineInset),
+                size = Size(w - hairlineInset * 2f, h - hairlineInset * 2f),
+                cornerRadius = hairlineRadius,
+                style = Stroke(width = 1.6f)
             )
             drawRoundRect(
-                color = theme.trimDeep.copy(alpha = 0.25f),
-                topLeft = Offset(inset + 7f, inset + 7f),
-                size = Size(w - (inset + 7f) * 2f, h - (inset + 7f) * 2f),
-                cornerRadius = CornerRadius(inset * 1.6f, inset * 1.6f),
-                style = Stroke(width = 1f)
+                color = theme.trimDeep.copy(alpha = 0.14f),
+                topLeft = Offset(hairlineInset + 6f, hairlineInset + 6f),
+                size = Size(w - (hairlineInset + 6f) * 2f, h - (hairlineInset + 6f) * 2f),
+                cornerRadius = CornerRadius(hairlineInset * 1.5f, hairlineInset * 1.5f),
+                style = Stroke(width = 0.9f)
             )
 
             // 5. Overhead studio warm spotlight reflection

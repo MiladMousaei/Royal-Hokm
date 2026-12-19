@@ -1003,6 +1003,10 @@ class HokmViewModel(
         persistCurrentGameAsync()
     }
 
+    fun updateMusicScreen(screen: AppScreen) {
+        audioManager.setInGameMode(screen == AppScreen.GAME)
+    }
+
     fun onSplashFinished() {
         if (_uiState.value.currentScreen == AppScreen.SPLASH) {
             _uiState.update { it.copy(currentScreen = AppScreen.MENU) }

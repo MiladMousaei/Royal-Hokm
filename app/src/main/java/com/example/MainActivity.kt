@@ -1,5 +1,6 @@
 package com.example
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -8,12 +9,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.core.view.WindowCompat
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -68,6 +71,11 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Color.Transparent.toArgb())
         )
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         setContent {
             val settings by viewModel.settingsState.collectAsStateWithLifecycle()
             HokmProTheme(
@@ -118,6 +126,10 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
 
     val isOnMainMenuRoot = uiState.currentScreen == AppScreen.MENU && !hasOpenOverlay
 
+    LaunchedEffect(uiState.currentScreen) {
+        viewModel.updateMusicScreen(uiState.currentScreen)
+    }
+
     // Reset exit timer whenever the user leaves the Main Menu root
     LaunchedEffect(isOnMainMenuRoot) {
         if (!isOnMainMenuRoot) {
@@ -162,7 +174,12 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val rootFeltEdge = TableTheme.fromName(settings.tableThemeId).feltEdge
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(rootFeltEdge)
+    ) {
     when (uiState.currentScreen) {
         AppScreen.SPLASH -> {
             SplashScreen(onFinished = viewModel::onSplashFinished)

@@ -225,19 +225,52 @@ class HokmAppIntegrationTest {
     }
 
     @Test
-    fun `about screen shows HOKM ROYALE, MLD TECH, dynamic version, and instagram link`() {
+    fun `about screen shows درباره ما, HOKM ROYALE, intro, MLD TECH, instagram link, and back action`() {
         assertEquals("2.0", BuildConfig.VERSION_NAME)
+        var backClicked = false
         composeRule.setContent {
             HokmProTheme {
-                AboutScreen(onBack = {})
+                AboutScreen(onBack = { backClicked = true })
             }
         }
+        composeRule.mainClock.advanceTimeBy(900L)
         composeRule.waitForIdle()
+        composeRule.onNodeWithText("درباره ما").assertIsDisplayed()
         composeRule.onNodeWithTag("about_official_logo").assertIsDisplayed()
         composeRule.onNodeWithText("HOKM ROYALE").assertIsDisplayed()
-        composeRule.onNodeWithText("Developed by MLD TECH").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            "HOKM ROYALE تجربه‌ای متفاوت از بازی محبوب حکم است؛ ترکیبی از طراحی مدرن، فضای سلطنتی ایرانی و رقابت هیجان‌انگیز با دوستان و هوش مصنوعی."
+        ).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Developed by MLD TECH").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("about_instagram_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("@ mld.tech1").assertIsDisplayed()
         composeRule.onNodeWithTag("about_version_text").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("subscreen_back_button").performClick()
+        assertTrue(backClicked)
+    }
+
+    @Test
+    fun `audio manager lowers music volume smoothly to 60-70 percent during gameplay without changing menu volume`() {
+        val audio = com.example.hokm.audio.AudioManager(context = null)
+        try {
+            val ratio = com.example.hokm.audio.AudioManager.IN_GAME_MUSIC_VOLUME /
+                com.example.hokm.audio.AudioManager.NORMAL_MUSIC_VOLUME
+            assertTrue("In-game volume ratio should be between 0.60 and 0.70, got $ratio", ratio in 0.60f..0.70f)
+
+            org.junit.Assert.assertFalse(audio.isInGameMusicMode())
+            assertEquals(com.example.hokm.audio.AudioManager.NORMAL_MUSIC_VOLUME, audio.currentMusicVolume, 0.001f)
+
+            audio.setInGameMode(true)
+            assertTrue(audio.isInGameMusicMode())
+            assertEquals(com.example.hokm.audio.AudioManager.IN_GAME_MUSIC_VOLUME, audio.currentMusicVolume, 0.001f)
+
+            audio.setInGameMode(false)
+            org.junit.Assert.assertFalse(audio.isInGameMusicMode())
+            assertEquals(com.example.hokm.audio.AudioManager.NORMAL_MUSIC_VOLUME, audio.currentMusicVolume, 0.001f)
+        } finally {
+            audio.release()
+        }
     }
 
     @Test
