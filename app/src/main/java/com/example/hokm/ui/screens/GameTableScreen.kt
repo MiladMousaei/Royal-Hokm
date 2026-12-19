@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.WorkspacePremium
@@ -60,8 +61,10 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -78,20 +81,26 @@ import com.example.hokm.engine.GamePhase
 import com.example.hokm.engine.GameState
 import com.example.hokm.engine.PlayedCard
 import com.example.hokm.engine.PlayerSeat
+import com.example.hokm.engine.ReactionType
 import com.example.hokm.engine.RuleEngine
 import com.example.hokm.engine.Suit
 import com.example.hokm.engine.toPersianDigits
 import com.example.hokm.ui.AnimationController
 import com.example.hokm.ui.HokmUiState
 import com.example.hokm.ui.components.AvatarBadge
+import com.example.hokm.ui.components.FloatingReactionBubble
 import com.example.hokm.ui.components.HandCompleteOverlay
 import com.example.hokm.ui.components.HokmSelectionOverlay
 import com.example.hokm.ui.components.HokmTableBackground
 import com.example.hokm.ui.components.MatchCompleteOverlay
 import com.example.hokm.ui.components.PlayingCardBack
 import com.example.hokm.ui.components.PlayingCardView
+import com.example.hokm.ui.components.ReactionDismissScrim
+import com.example.hokm.ui.components.ReactionPickerPanel
 import com.example.hokm.ui.components.SuitVectorIcon
+import com.example.hokm.ui.components.TrumpCutOverlay
 import com.example.hokm.ui.components.displayColor
+import com.example.hokm.ui.components.rememberTableShakeOffset
 import com.example.ui.theme.DeepEmerald
 import com.example.ui.theme.EmeraldGlass
 import com.example.ui.theme.EmeraldSurface
@@ -121,9 +130,32 @@ fun GameTableScreen(
     onStartNextHand: () -> Unit,
     onPlayAgain: () -> Unit,
     onBackToMenu: () -> Unit,
-    onRetryReconnect: () -> Unit = {}
+    onRetryReconnect: () -> Unit = {},
+    trumpCutEffectEnabled: Boolean = true,
+    hapticFeedbackEnabled: Boolean = true,
+    animationIntensity: Float = 1.0f,
+    reducedMotion: Boolean = false,
+    onToggleReactionPicker: (Boolean) -> Unit = {},
+    onSelectReaction: (ReactionType) -> Unit = {}
 ) {
     val state = uiState.gameState ?: return
+    val haptic = LocalHapticFeedback.current
+
+    // Short tactile vibration when a genuine trump cut occurs (and user enabled haptics)
+    LaunchedEffect(uiState.activeTrumpCutEvent?.eventId, hapticFeedbackEnabled) {
+        if (uiState.activeTrumpCutEvent != null && hapticFeedbackEnabled) {
+            runCatching { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+        }
+    }
+
+    // Controlled table-ONLY damped shake (~310ms, low amplitude, never moves the Activity)
+    val shakeOffset = rememberTableShakeOffset(
+        cutEvent = uiState.activeTrumpCutEvent,
+        enabled = trumpCutEffectEnabled && !reducedMotion,
+        intensityMultiplier = animationIntensity,
+        durationMs = animController.trumpCutShakeMs,
+        maxAmplitudeDp = animController.trumpCutShakeAmplitudeDp
+    )
 
     // Active displayed human perspective (Bluetooth Guest sees self at bottom; Host & Single Player see SOUTH)
     val viewerSeat = if (uiState.isBluetoothMatch) uiState.btMySeat else PlayerSeat.SOUTH
@@ -152,6 +184,7 @@ fun GameTableScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
+                .offset(x = shakeOffset.first.dp, y = shakeOffset.second.dp)
         ) {
             val tableW = maxWidth
             val tableH = maxHeight
@@ -162,9 +195,11 @@ fun GameTableScreen(
                 state = state,
                 soundEnabled = soundEnabled,
                 hasLastTrick = state.lastCompletedTrick != null,
+                isReactionPickerOpen = uiState.showReactionPicker,
                 onToggleMute = onToggleMute,
                 onOpenLastTrick = onOpenLastTrick,
                 onOpenPauseMenu = onOpenPauseMenu,
+                onToggleReactionPicker = { onToggleReactionPicker(!uiState.showReactionPicker) },
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
@@ -215,12 +250,81 @@ fun GameTableScreen(
                 viewerSeat = viewerSeat,
                 trickWinnerFlashSeat = uiState.trickWinnerFlashSeat,
                 isSweepingTrick = uiState.isSweepingTrick,
+                trumpCutCardId = if (trumpCutEffectEnabled) uiState.activeTrumpCutEvent?.card?.id else null,
                 animController = animController,
                 cardWidth = (tableW * 0.195f).coerceIn(60.dp, 86.dp),
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(bottom = 72.dp)
             )
+
+            // --- TRUMP CUT («بُریدم!») GOLDEN EFFECT OVERLAY ---
+            if (trumpCutEffectEnabled) {
+                uiState.activeTrumpCutEvent?.let { cutEvent ->
+                    key(cutEvent.eventId) {
+                        TrumpCutOverlay(
+                            event = cutEvent,
+                            intensityMultiplier = animationIntensity,
+                            reducedMotion = reducedMotion,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .size((tableW * 0.85f).coerceAtMost(320.dp))
+                                .padding(bottom = 72.dp)
+                                .zIndex(18f)
+                        )
+                    }
+                }
+            }
+
+            // --- FLOATING 3D REACTION BUBBLES BESIDE EACH SEAT AVATAR ---
+            uiState.activeReactions[partnerSeat]?.let { rx ->
+                key(rx.eventId) {
+                    FloatingReactionBubble(
+                        reaction = rx,
+                        stickerSize = 52.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = if (isNarrow) 78.dp else 86.dp, start = 148.dp)
+                            .zIndex(24f)
+                    )
+                }
+            }
+            uiState.activeReactions[rightSeat]?.let { rx ->
+                key(rx.eventId) {
+                    FloatingReactionBubble(
+                        reaction = rx,
+                        stickerSize = 52.dp,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 68.dp, bottom = 104.dp)
+                            .zIndex(24f)
+                    )
+                }
+            }
+            uiState.activeReactions[leftSeat]?.let { rx ->
+                key(rx.eventId) {
+                    FloatingReactionBubble(
+                        reaction = rx,
+                        stickerSize = 52.dp,
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 68.dp, bottom = 104.dp)
+                            .zIndex(24f)
+                    )
+                }
+            }
+            uiState.activeReactions[viewerSeat]?.let { rx ->
+                key(rx.eventId) {
+                    FloatingReactionBubble(
+                        reaction = rx,
+                        stickerSize = 56.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = (tableH * 0.255f).coerceIn(176.dp, 224.dp), start = 112.dp)
+                            .zIndex(24f)
+                    )
+                }
+            }
 
             // --- DEALING DECK ANIMATION ---
             if (state.phase == GamePhase.DEALING_INITIAL || state.phase == GamePhase.DEALING_REMAINING) {
@@ -376,6 +480,21 @@ fun GameTableScreen(
                 }
             }
 
+            // --- 12-STICKER 3D REACTION PICKER PANEL ---
+            if (uiState.showReactionPicker) {
+                ReactionDismissScrim(onDismiss = { onToggleReactionPicker(false) })
+            }
+            ReactionPickerPanel(
+                visible = uiState.showReactionPicker,
+                cooldownRemainingMs = uiState.reactionCooldownRemainingMs,
+                onSelect = onSelectReaction,
+                onDismiss = { onToggleReactionPicker(false) },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 66.dp, end = 12.dp)
+                    .zIndex(30f)
+            )
+
             // --- HAND COMPLETE OVERLAY ---
             if (state.phase == GamePhase.HAND_COMPLETE && state.lastHandResult != null) {
                 HandCompleteOverlay(
@@ -384,6 +503,7 @@ fun GameTableScreen(
                     scoreTeamB = state.scoreTeamB,
                     targetPoints = state.targetMatchPoints,
                     nextHakemName = state.seatName(state.hakemSeat),
+                    reducedMotion = reducedMotion,
                     onContinue = onStartNextHand
                 )
             }
@@ -458,9 +578,11 @@ private fun GameTopHud(
     state: GameState,
     soundEnabled: Boolean,
     hasLastTrick: Boolean,
+    isReactionPickerOpen: Boolean,
     onToggleMute: () -> Unit,
     onOpenLastTrick: () -> Unit,
     onOpenPauseMenu: () -> Unit,
+    onToggleReactionPicker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -493,7 +615,7 @@ private fun GameTopHud(
             // Team Score & Live Tricks Pill
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 TeamScoreBlock(
@@ -506,10 +628,10 @@ private fun GameTopHud(
 
                 // Center Hokm Suit Crest
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = if (state.hokmSuit != null) Color(0xFFFCF9F0) else DeepEmerald,
                     border = BorderStroke(1.3.dp, RoyalGold),
-                    modifier = Modifier.width(60.dp)
+                    modifier = Modifier.width(50.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp),
@@ -552,8 +674,19 @@ private fun GameTopHud(
                 )
             }
 
-            // Right side quick action icons (Last Trick + Sound)
+            // Quick action icons (Emoji Reactions + Last Trick + Sound)
             Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onToggleReactionPicker,
+                    modifier = Modifier.testTag("game_emoji_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SentimentSatisfiedAlt,
+                        contentDescription = "واکنش ایموجی",
+                        tint = if (isReactionPickerOpen) GoldHighlight else IvoryText,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
                 IconButton(
                     onClick = onOpenLastTrick,
                     enabled = hasLastTrick,
@@ -563,7 +696,7 @@ private fun GameTopHud(
                         imageVector = Icons.Rounded.History,
                         contentDescription = "مشاهده دست قبلی",
                         tint = if (hasLastTrick) IvoryText else IvoryTextMuted.copy(alpha = 0.35f),
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 IconButton(
@@ -574,7 +707,7 @@ private fun GameTopHud(
                         imageVector = if (soundEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
                         contentDescription = "تغییر وضعیت صدا",
                         tint = if (soundEnabled) GoldHighlight else IvoryTextMuted,
-                        modifier = Modifier.size(21.dp)
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -772,6 +905,7 @@ private fun CenterTrickArena(
     viewerSeat: PlayerSeat,
     trickWinnerFlashSeat: PlayerSeat?,
     isSweepingTrick: Boolean,
+    trumpCutCardId: String?,
     animController: AnimationController,
     cardWidth: Dp,
     modifier: Modifier = Modifier
@@ -829,22 +963,23 @@ private fun CenterTrickArena(
                         else -> (-180).dp to 0.dp
                     }
 
+                    val isCutCard = trumpCutCardId != null && played.card.id == trumpCutCardId
                     val progress = remember { Animatable(0f) }
                     LaunchedEffect(Unit) {
                         progress.animateTo(
                             targetValue = 1f,
                             animationSpec = spring(
-                                dampingRatio = 0.76f,
-                                stiffness = Spring.StiffnessMediumLow
+                                dampingRatio = if (isCutCard) 0.58f else 0.76f,
+                                stiffness = if (isCutCard) Spring.StiffnessMedium else Spring.StiffnessMediumLow
                             )
                         )
                     }
 
                     val currentX = startOffset.first + (targetOffset.first - startOffset.first) * progress.value
                     val currentY = startOffset.second + (targetOffset.second - startOffset.second) * progress.value
-                    val isWinnerCard = trickWinnerFlashSeat == played.seat
+                    val isWinnerCard = trickWinnerFlashSeat == played.seat || isCutCard
                     val cardScale by animateFloatAsState(
-                        targetValue = if (isWinnerCard) 1.12f else 1f,
+                        targetValue = if (isCutCard) 1.15f else if (isWinnerCard) 1.12f else 1f,
                         animationSpec = spring(dampingRatio = 0.6f),
                         label = "winner_scale"
                     )
@@ -854,9 +989,9 @@ private fun CenterTrickArena(
                         card = played.card,
                         isHokm = played.card.suit == state.hokmSuit,
                         isWinningGlow = isWinnerCard,
-                        elevation = if (isWinnerCard) 14.dp else 8.dp,
+                        elevation = if (isWinnerCard) 16.dp else 8.dp,
                         modifier = Modifier
-                            .zIndex(if (isWinnerCard) 10f else index.toFloat())
+                            .zIndex(if (isCutCard) 12f else if (isWinnerCard) 10f else index.toFloat())
                             .width(cardWidth)
                             .offset(x = currentX, y = currentY)
                             .scale(cardScale * (0.78f + 0.22f * progress.value))

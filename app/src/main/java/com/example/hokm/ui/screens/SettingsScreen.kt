@@ -75,6 +75,11 @@ fun SettingsScreen(
     onToggleMusic: () -> Unit,
     onToggleSingleTap: () -> Unit,
     onAnimationSpeedChange: (Float) -> Unit,
+    onToggleTrumpCutEffect: () -> Unit = {},
+    onToggleHapticFeedback: () -> Unit = {},
+    onToggleTrumpCutSound: () -> Unit = {},
+    onAnimationIntensityChange: (Float) -> Unit = {},
+    onToggleReducedMotion: () -> Unit = {},
     onClearSavedGame: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenRules: () -> Unit,
@@ -380,6 +385,60 @@ fun SettingsScreen(
                         inactiveTrackColor = DeepEmerald
                     ),
                     modifier = Modifier.testTag("settings_speed_slider")
+                )
+            }
+
+            // Gameplay Effects (Trump Cut, Haptics, Cut Sound, Intensity)
+            SettingsCard(title = "افکت‌های گیم‌پلی") {
+                SettingSwitchRow(
+                    title = "فعال‌سازی افکت بریدن با حکم",
+                    subtitle = "نمایش درخشش طلایی، لرزش خفیف میز و نشان «بُریدم!»",
+                    checked = settings.trumpCutEffectEnabled,
+                    onCheckedChange = { onToggleTrumpCutEffect() },
+                    testTag = "settings_trump_cut_effect_switch"
+                )
+                SettingSwitchRow(
+                    title = "بازخورد لمسی (لرزش گوشی)",
+                    subtitle = "لرزش کوتاه هنگام بریدن دست با حکم",
+                    checked = settings.hapticFeedbackEnabled,
+                    onCheckedChange = { onToggleHapticFeedback() },
+                    testTag = "settings_haptic_switch"
+                )
+                SettingSwitchRow(
+                    title = "صدای اختصاصی بریدن",
+                    subtitle = "پخش افکت صوتی ویژه هنگام بریدن با خال حکم",
+                    checked = settings.trumpCutSoundEnabled,
+                    onCheckedChange = { onToggleTrumpCutSound() },
+                    testTag = "settings_trump_cut_sound_switch"
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("ملایم", style = MaterialTheme.typography.labelSmall, color = IvoryTextMuted)
+                    Text("شدت انیمیشن", style = MaterialTheme.typography.labelSmall, color = GoldHighlight)
+                    Text("پرهیجان", style = MaterialTheme.typography.labelSmall, color = IvoryTextMuted)
+                }
+                Slider(
+                    value = settings.animationIntensity,
+                    onValueChange = onAnimationIntensityChange,
+                    valueRange = 0.4f..1.5f,
+                    steps = 4,
+                    colors = SliderDefaults.colors(
+                        thumbColor = GoldHighlight,
+                        activeTrackColor = RoyalGold,
+                        inactiveTrackColor = DeepEmerald
+                    ),
+                    modifier = Modifier.testTag("settings_intensity_slider")
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                SettingSwitchRow(
+                    title = "حالت کاهش انیمیشن",
+                    subtitle = "غیرفعال‌سازی ذرات سنگین و لرزش میز برای گوشی‌های ضعیف‌تر",
+                    checked = settings.reducedMotionEnabled,
+                    onCheckedChange = { onToggleReducedMotion() },
+                    testTag = "settings_reduced_motion_switch"
                 )
             }
 

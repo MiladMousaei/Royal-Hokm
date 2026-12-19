@@ -17,7 +17,7 @@ data class SeatProfile(
 )
 
 /**
- * Manages player identities, EXACTLY 5 studio 3D royal avatars,
+ * Manages player identities, EXACTLY 6 studio 3D royal avatars (3 male + 3 female),
  * and human/AI assignments per seat for HOKM ROYALE.
  */
 object PlayerManager {
@@ -61,6 +61,14 @@ object PlayerManager {
             styleKey = "avatar_gamer_f",
             accentColorHex = 0xFF34D399L,
             secondaryColorHex = 0xFF0A2E23L
+        ),
+        AvatarOption(
+            id = 5,
+            persianName = "نگین",
+            title = "بانوی کلاسیک",
+            styleKey = "avatar_classic_f",
+            accentColorHex = 0xFFF5D77FL,
+            secondaryColorHex = 0xFF073B29L
         )
     )
 

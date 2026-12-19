@@ -241,12 +241,12 @@ class HokmEngineTest {
     }
 
     @Test
-    fun `avatar catalog has strictly 5 unique studio 3d avatars`() {
+    fun `avatar catalog has strictly 6 unique studio 3d avatars`() {
         val all = PlayerManager.avatarOptions
-        assertEquals(5, all.size)
-        assertEquals(listOf(0, 1, 2, 3, 4), all.map { it.id })
-        assertEquals(5, all.map { it.styleKey }.toSet().size)
-        assertEquals(5, all.map { it.persianName }.toSet().size)
+        assertEquals(6, all.size)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), all.map { it.id })
+        assertEquals(6, all.map { it.styleKey }.toSet().size)
+        assertEquals(6, all.map { it.persianName }.toSet().size)
 
         val fourPlayerSeats = PlayerManager.buildSeatProfiles("میزبان", 0, GameMode.BLUETOOTH_MULTIPLAYER, fourPlayerReal = true)
         assertTrue("All 4 seats must be real humans in 4P mode", fourPlayerSeats.values.all { it.isHuman })

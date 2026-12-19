@@ -52,6 +52,7 @@ fun avatarDrawableForStyle(styleKey: String): Int = when (styleKey) {
     "avatar_gentleman" -> R.drawable.img_avatar_gentleman
     "avatar_queen_f" -> R.drawable.img_avatar_queen_f
     "avatar_gamer_f" -> R.drawable.img_avatar_gamer_f
+    "avatar_classic_f" -> R.drawable.img_avatar_classic_f
     else -> R.drawable.img_avatar_king
 }
 
@@ -59,7 +60,7 @@ fun avatarDrawableForStyle(styleKey: String): Int = when (styleKey) {
  * Circular luxury portrait badge displaying:
  * 1) Bluetooth remote synced bitmap (if provided)
  * 2) Local uploaded custom profile photo (if set)
- * 3) One of the 5 bespoke studio 3D royal avatars
+ * 3) One of the 6 bespoke studio 3D royal avatars
  */
 @Composable
 fun AvatarBadge(

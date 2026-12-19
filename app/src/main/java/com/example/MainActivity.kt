@@ -179,7 +179,13 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                     if (uiState.isBluetoothMatch) viewModel.leaveBluetoothSession()
                     else viewModel.navigateTo(AppScreen.MENU)
                 },
-                onRetryReconnect = viewModel::retryBluetoothReconnect
+                onRetryReconnect = viewModel::retryBluetoothReconnect,
+                trumpCutEffectEnabled = settings.trumpCutEffectEnabled,
+                hapticFeedbackEnabled = settings.hapticFeedbackEnabled,
+                animationIntensity = settings.animationIntensity,
+                reducedMotion = settings.reducedMotionEnabled,
+                onToggleReactionPicker = viewModel::toggleReactionPicker,
+                onSelectReaction = viewModel::sendReaction
             )
         }
 
@@ -196,6 +202,11 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onToggleMusic = viewModel::toggleMusic,
                 onToggleSingleTap = viewModel::toggleSingleTapPlay,
                 onAnimationSpeedChange = viewModel::updateAnimationSpeed,
+                onToggleTrumpCutEffect = viewModel::toggleTrumpCutEffect,
+                onToggleHapticFeedback = viewModel::toggleHapticFeedback,
+                onToggleTrumpCutSound = viewModel::toggleTrumpCutSound,
+                onAnimationIntensityChange = viewModel::updateAnimationIntensity,
+                onToggleReducedMotion = viewModel::toggleReducedMotion,
                 onClearSavedGame = viewModel::clearSavedGame,
                 onOpenProfile = { viewModel.navigateTo(AppScreen.PROFILE) },
                 onOpenRules = { viewModel.navigateTo(AppScreen.RULES) },

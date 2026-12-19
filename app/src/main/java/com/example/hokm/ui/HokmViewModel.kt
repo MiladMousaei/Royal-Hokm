@@ -16,6 +16,7 @@ import com.example.hokm.bluetooth.BtRoomState
 import com.example.hokm.bluetooth.DiscoveredDeviceItem
 import com.example.hokm.bluetooth.HostMoveValidator
 import com.example.hokm.bluetooth.IncomingBtMessage
+import com.example.hokm.bluetooth.PlayerReactionPayload
 import com.example.hokm.bluetooth.ProjectedGameSnapshot
 import com.example.hokm.data.AppSettings
 import com.example.hokm.data.AvatarStorageManager
@@ -25,6 +26,7 @@ import com.example.hokm.data.HokmRepository
 import com.example.hokm.data.MatchRecordEntity
 import com.example.hokm.data.PlayerProfileEntity
 import com.example.hokm.data.SettingsDataStore
+import com.example.hokm.engine.ActiveReaction
 import com.example.hokm.engine.AiDecisionEngine
 import com.example.hokm.engine.Card
 import com.example.hokm.engine.Difficulty
@@ -32,14 +34,19 @@ import com.example.hokm.engine.GameEngine
 import com.example.hokm.engine.GameMode
 import com.example.hokm.engine.GamePhase
 import com.example.hokm.engine.GameState
+import com.example.hokm.engine.HandResult
 import com.example.hokm.engine.MatchSummary
 import com.example.hokm.engine.PlayerManager
 import com.example.hokm.engine.PlayerSeat
+import com.example.hokm.engine.ReactionCooldownTracker
+import com.example.hokm.engine.ReactionType
 import com.example.hokm.engine.RuleEngine
 import com.example.hokm.engine.ScoreManager
 import com.example.hokm.engine.SeatProfile
 import com.example.hokm.engine.Suit
 import com.example.hokm.engine.Team
+import com.example.hokm.engine.TrumpCutDetector
+import com.example.hokm.engine.TrumpCutEvent
 import com.example.ui.theme.CardTheme
 import com.example.ui.theme.TableTheme
 import kotlinx.coroutines.Dispatchers
@@ -97,7 +104,12 @@ data class HokmUiState(
     val btHandCountsOverride: Map<PlayerSeat, Int>? = null,
     val btOnlineSeats: Set<PlayerSeat> = emptySet(),
     val btPausedByDisconnect: Boolean = false,
-    val btDisconnectMessage: String? = null
+    val btDisconnectMessage: String? = null,
+    // --- Advanced Gameplay Effects State (Reactions & Trump Cut) ---
+    val showReactionPicker: Boolean = false,
+    val reactionCooldownRemainingMs: Long = 0L,
+    val activeReactions: Map<PlayerSeat, ActiveReaction> = emptyMap(),
+    val activeTrumpCutEvent: TrumpCutEvent? = null
 )
 
 class HokmViewModel(
@@ -140,12 +152,22 @@ class HokmViewModel(
     private var flowJob: Job? = null
     private var bannerJob: Job? = null
     private var toastJob: Job? = null
+    private var trumpCutJob: Job? = null
+    private var cooldownTickJob: Job? = null
+    private val reactionClearJobs = mutableMapOf<PlayerSeat, Job>()
     private var matchRecordedForCurrentGame = false
+
+    // Reaction anti-spam & cross-sync effect deduplication
+    private val reactionCooldownTracker = ReactionCooldownTracker()
+    private val seenTrumpCutEventIds = LinkedHashSet<String>()
+    private val seenHandResultEventIds = LinkedHashSet<String>()
+    private var lastHostTrumpCutEvent: TrumpCutEvent? = null
 
     init {
         viewModelScope.launch {
             settingsStore.settingsFlow.collect { settings ->
                 audioManager.soundEnabled = settings.soundEnabled
+                audioManager.trumpCutSoundEnabled = settings.trumpCutSoundEnabled
                 audioManager.musicEnabled = settings.musicEnabled
             }
         }
@@ -394,12 +416,32 @@ class HokmViewModel(
                         btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "حرکت غیرمجاز توسط میزبان رد شد"))
                         return
                     }
+                    val hokm = state.hokmSuit
+                    val cutEvent = if (hokm != null) {
+                        TrumpCutDetector.detectTrumpCut(
+                            trickBeforePlay = state.currentTrick,
+                            playedCard = card,
+                            seat = senderSeat,
+                            hokmSuit = hokm,
+                            eventId = TrumpCutDetector.buildEventId(
+                                handNumber = state.handNumber,
+                                trickNumber = state.completedTricks.size + 1,
+                                seat = senderSeat,
+                                card = card
+                            )
+                        )
+                    } else null
                     val next = engine.playCard(state, senderSeat, card) ?: return
-                    audioManager.playCardPlace()
+                    if (cutEvent != null) {
+                        lastHostTrumpCutEvent = cutEvent
+                        triggerTrumpCutEffect(cutEvent)
+                    } else {
+                        audioManager.playCardPlace()
+                    }
                     _uiState.update { it.copy(gameState = next, isActionLocked = true) }
                     persistGame(next)
                     btManager.broadcast(BtMessageType.TURN_CHANGED, mapOf("turn" to next.currentTurn.name))
-                    syncHostStateToAllGuests(next)
+                    syncHostStateToAllGuests(next, cutEvent ?: lastHostTrumpCutEvent)
                     advanceGameFlow()
                 }
             }
@@ -477,6 +519,39 @@ class HokmViewModel(
             BtMessageType.ERROR_REJECT -> {
                 showToast(env.payload["reason"] ?: "حرکت توسط میزبان رد شد")
                 _uiState.update { it.copy(isActionLocked = false, selectedCard = null) }
+            }
+
+            BtMessageType.PLAYER_REACTION -> {
+                val payload = PlayerReactionPayload.fromPayload(env.payload) ?: return
+                val resolvedSeat = if (ui.btRole == BtLobbyRole.HOST) {
+                    // Never trust a spoofed seat from a guest; bind strictly to transport clientId
+                    btClientToSeat[clientId] ?: return
+                } else {
+                    payload.seat
+                }
+                val accepted = displayIncomingReaction(
+                    senderKey = "bt_${resolvedSeat.name}",
+                    seat = resolvedSeat,
+                    playerId = payload.playerId,
+                    reactionId = payload.reactionId,
+                    eventId = payload.eventId,
+                    timestampMs = System.currentTimeMillis()
+                )
+                if (accepted && ui.btRole == BtLobbyRole.HOST && ui.btRoomMode == BtRoomMode.FOUR_PLAYER_REAL) {
+                    // Relay verified reaction to the other connected real players without mutating game state
+                    val relay = PlayerReactionPayload(
+                        playerId = payload.playerId,
+                        seat = resolvedSeat,
+                        reactionId = payload.reactionId,
+                        timestamp = System.currentTimeMillis(),
+                        eventId = payload.eventId
+                    ).toPayload()
+                    btSeatToClient.forEach { (seat, targetClientId) ->
+                        if (targetClientId != clientId && seat != resolvedSeat) {
+                            btManager.sendTo(targetClientId, BtMessageType.PLAYER_REACTION, relay)
+                        }
+                    }
+                }
             }
 
             BtMessageType.HEARTBEAT -> Unit
@@ -580,6 +655,16 @@ class HokmViewModel(
             flashHokmBanner(projected.hokmSuit)
         }
 
+        // Play trump cut effect strictly once per unique eventId on Bluetooth guests
+        projected.lastTrumpCutEvent?.let { cut ->
+            triggerTrumpCutEffect(cut)
+        }
+
+        // Play Kot / Hakem Kot sound strictly once per hand on Bluetooth guests
+        if (projected.phase == GamePhase.HAND_COMPLETE && projected.lastHandResult != null) {
+            playHandResultAudioOnce(projected.lastHandResult)
+        }
+
         val summary = if (projected.phase == GamePhase.MATCH_COMPLETE) {
             ScoreManager.buildMatchSummary(
                 teamAScore = projected.scoreTeamA,
@@ -614,7 +699,10 @@ class HokmViewModel(
      * Sends a UNIQUE privacy-preserving snapshot to EACH connected client individually.
      * NO client ever receives another player's hand cards!
      */
-    private fun syncHostStateToAllGuests(state: GameState) {
+    private fun syncHostStateToAllGuests(
+        state: GameState,
+        trumpCutEvent: TrumpCutEvent? = lastHostTrumpCutEvent
+    ) {
         val ui = _uiState.value
         if (!ui.isBluetoothMatch || ui.btRole != BtLobbyRole.HOST) return
         val online = activeOnlineSeats()
@@ -624,7 +712,8 @@ class HokmViewModel(
                 recipientSeat = seat,
                 pairing = BtMatchPairing.COMPETITIVE,
                 roomMode = ui.btRoomMode,
-                onlineSeats = online
+                onlineSeats = online,
+                lastTrumpCutEvent = trumpCutEvent
             )
             btManager.sendTo(clientId, BtMessageType.GAME_STATE_SYNC, projected.toPayload())
         }
@@ -809,7 +898,8 @@ class HokmViewModel(
     }
 
     fun animationController(): AnimationController {
-        return AnimationController(settingsState.value.animationSpeed)
+        val s = settingsState.value
+        return AnimationController(s.animationSpeed, s.animationIntensity)
     }
 
     fun onAppForeground() {
@@ -902,6 +992,7 @@ class HokmViewModel(
             seatProfiles = profiles
         )
 
+        resetTransientEffectState()
         _uiState.update {
             it.copy(
                 currentScreen = AppScreen.GAME,
@@ -919,7 +1010,10 @@ class HokmViewModel(
                 matchSummary = null,
                 hokmBannerSuit = null,
                 trickWinnerFlashSeat = null,
-                isSweepingTrick = false
+                isSweepingTrick = false,
+                showReactionPicker = false,
+                activeReactions = emptyMap(),
+                activeTrumpCutEvent = null
             )
         }
         persistGame(initialState)
@@ -1050,13 +1144,35 @@ class HokmViewModel(
             return
         }
 
-        val nextState = engine.playCard(state, state.currentTurn, card) ?: return
-        audioManager.playCardPlace()
+        val hokm = state.hokmSuit
+        val playingSeat = state.currentTurn
+        val cutEvent = if (hokm != null) {
+            TrumpCutDetector.detectTrumpCut(
+                trickBeforePlay = state.currentTrick,
+                playedCard = card,
+                seat = playingSeat,
+                hokmSuit = hokm,
+                eventId = TrumpCutDetector.buildEventId(
+                    handNumber = state.handNumber,
+                    trickNumber = state.completedTricks.size + 1,
+                    seat = playingSeat,
+                    card = card
+                )
+            )
+        } else null
+
+        val nextState = engine.playCard(state, playingSeat, card) ?: return
+        if (cutEvent != null) {
+            lastHostTrumpCutEvent = cutEvent
+            triggerTrumpCutEffect(cutEvent)
+        } else {
+            audioManager.playCardPlace()
+        }
         _uiState.update { it.copy(gameState = nextState, selectedCard = null, isActionLocked = true) }
         persistGame(nextState)
         if (ui.isBluetoothMatch) {
             btManager.broadcast(BtMessageType.TURN_CHANGED, mapOf("turn" to nextState.currentTurn.name))
-            syncHostStateToAllGuests(nextState)
+            syncHostStateToAllGuests(nextState, cutEvent ?: lastHostTrumpCutEvent)
         }
         advanceGameFlow()
     }
@@ -1070,6 +1186,7 @@ class HokmViewModel(
         }
         if (state.phase != GamePhase.HAND_COMPLETE) return
         audioManager.playTap()
+        lastHostTrumpCutEvent = null
         val next = engine.startNextHand(state)
         _uiState.update {
             it.copy(
@@ -1078,11 +1195,13 @@ class HokmViewModel(
                 isActionLocked = false,
                 hokmBannerSuit = null,
                 trickWinnerFlashSeat = null,
-                isSweepingTrick = false
+                isSweepingTrick = false,
+                showReactionPicker = false,
+                activeTrumpCutEvent = null
             )
         }
         persistGame(next)
-        syncHostStateToAllGuests(next)
+        syncHostStateToAllGuests(next, null)
         advanceGameFlow()
     }
 
@@ -1176,13 +1295,30 @@ class HokmViewModel(
                                 opponentTricks = state.teamTricks(seat.team.opponent()),
                                 hakemSeat = state.hakemSeat
                             )
+                            val cutEvent = TrumpCutDetector.detectTrumpCut(
+                                trickBeforePlay = state.currentTrick,
+                                playedCard = chosenCard,
+                                seat = seat,
+                                hokmSuit = hokm,
+                                eventId = TrumpCutDetector.buildEventId(
+                                    handNumber = state.handNumber,
+                                    trickNumber = state.completedTricks.size + 1,
+                                    seat = seat,
+                                    card = chosenCard
+                                )
+                            )
                             val next = engine.playCard(state, seat, chosenCard) ?: break
-                            audioManager.playCardPlace()
+                            if (cutEvent != null) {
+                                lastHostTrumpCutEvent = cutEvent
+                                triggerTrumpCutEffect(cutEvent)
+                            } else {
+                                audioManager.playCardPlace()
+                            }
                             _uiState.update { it.copy(gameState = next) }
                             persistGame(next)
                             if (isBtHost) {
                                 btManager.broadcast(BtMessageType.TURN_CHANGED, mapOf("turn" to next.currentTurn.name))
-                                syncHostStateToAllGuests(next)
+                                syncHostStateToAllGuests(next, cutEvent ?: lastHostTrumpCutEvent)
                             }
                         }
                     }
@@ -1197,12 +1333,14 @@ class HokmViewModel(
                         delay(anim.trickSweepMs)
 
                         val next = engine.collectCompletedTrick(state)
+                        lastHostTrumpCutEvent = null
                         _uiState.update {
                             it.copy(
                                 gameState = next,
                                 trickWinnerFlashSeat = null,
                                 isSweepingTrick = false,
-                                isActionLocked = false
+                                isActionLocked = false,
+                                activeTrumpCutEvent = null
                             )
                         }
                         if (isBtHost) {
@@ -1215,10 +1353,10 @@ class HokmViewModel(
                                     "tricksB" to next.tricksTeamB.toString()
                                 )
                             )
-                            syncHostStateToAllGuests(next)
+                            syncHostStateToAllGuests(next, null)
                         }
                         if (next.phase == GamePhase.HAND_COMPLETE) {
-                            audioManager.playRoundComplete(next.lastHandResult?.winnerTeam == Team.TEAM_A)
+                            next.lastHandResult?.let { playHandResultAudioOnce(it) }
                             if (isBtHost) {
                                 btManager.broadcast(
                                     BtMessageType.ROUND_FINISHED,
@@ -1287,7 +1425,7 @@ class HokmViewModel(
     fun updatePlayerName(name: String) {
         viewModelScope.launch {
             settingsStore.updatePlayerName(name)
-            val clean = name.trim().take(16).ifEmpty { "بازیکن" }
+            val clean = if (name.isBlank()) "" else name.trim().take(16)
             repository.updateProfile { it.copy(playerName = clean) }
         }
     }
@@ -1373,6 +1511,201 @@ class HokmViewModel(
         viewModelScope.launch { settingsStore.updateAnimationSpeed(speed) }
     }
 
+    fun toggleTrumpCutEffect() {
+        audioManager.playTap()
+        val next = !settingsState.value.trumpCutEffectEnabled
+        viewModelScope.launch { settingsStore.setTrumpCutEffectEnabled(next) }
+    }
+
+    fun toggleHapticFeedback() {
+        audioManager.playTap()
+        val next = !settingsState.value.hapticFeedbackEnabled
+        viewModelScope.launch { settingsStore.setHapticFeedbackEnabled(next) }
+    }
+
+    fun toggleTrumpCutSound() {
+        audioManager.playTap()
+        val next = !settingsState.value.trumpCutSoundEnabled
+        viewModelScope.launch { settingsStore.setTrumpCutSoundEnabled(next) }
+    }
+
+    fun updateAnimationIntensity(intensity: Float) {
+        viewModelScope.launch { settingsStore.updateAnimationIntensity(intensity) }
+    }
+
+    fun toggleReducedMotion() {
+        audioManager.playTap()
+        val next = !settingsState.value.reducedMotionEnabled
+        viewModelScope.launch { settingsStore.setReducedMotionEnabled(next) }
+    }
+
+    // --- In-Game 3D Emoji Reactions (Purely Cosmetic, 2s Anti-Spam Cooldown) ---
+    fun toggleReactionPicker(show: Boolean) {
+        audioManager.playTap()
+        val now = System.currentTimeMillis()
+        val mySeat = if (_uiState.value.isBluetoothMatch) _uiState.value.btMySeat else PlayerSeat.SOUTH
+        val rem = reactionCooldownTracker.remainingCooldownMs("local_${mySeat.name}", now)
+        _uiState.update {
+            it.copy(
+                showReactionPicker = show,
+                reactionCooldownRemainingMs = rem
+            )
+        }
+        if (show && rem > 0L) startCooldownTicker("local_${mySeat.name}")
+    }
+
+    fun sendReaction(reaction: ReactionType) {
+        val ui = _uiState.value
+        val mySeat = if (ui.isBluetoothMatch) ui.btMySeat else PlayerSeat.SOUTH
+        val senderKey = "local_${mySeat.name}"
+        val now = System.currentTimeMillis()
+        val eventId = "rx_${mySeat.name}_${now}_${Random.nextInt(1000, 9999)}"
+        val remaining = reactionCooldownTracker.remainingCooldownMs(senderKey, now)
+
+        if (remaining > 0L) {
+            _uiState.update { it.copy(reactionCooldownRemainingMs = remaining) }
+            showToast("لطفاً پیش از ارسال واکنش بعدی کمی صبر کنید")
+            startCooldownTicker(senderKey)
+            return
+        }
+
+        val effectivePlayerId = settingsState.value.playerName.ifBlank { "player_${mySeat.name}" }
+        val accepted = displayIncomingReaction(
+            senderKey = senderKey,
+            seat = mySeat,
+            playerId = effectivePlayerId,
+            reactionId = reaction.id,
+            eventId = eventId,
+            timestampMs = now
+        )
+        if (!accepted) return
+
+        audioManager.playEmojiSelect()
+        _uiState.update {
+            it.copy(
+                showReactionPicker = false,
+                reactionCooldownRemainingMs = ReactionCooldownTracker.DEFAULT_COOLDOWN_MS
+            )
+        }
+        startCooldownTicker(senderKey)
+
+        // Sync across Bluetooth without altering game state or turn order
+        if (ui.isBluetoothMatch) {
+            val payload = PlayerReactionPayload(
+                playerId = effectivePlayerId,
+                seat = mySeat,
+                reactionId = reaction.id,
+                timestamp = now,
+                eventId = eventId
+            ).toPayload()
+            if (ui.btRole == BtLobbyRole.HOST) {
+                btManager.broadcast(BtMessageType.PLAYER_REACTION, payload)
+            } else {
+                btManager.send(BtMessageType.PLAYER_REACTION, payload)
+            }
+        }
+    }
+
+    private fun displayIncomingReaction(
+        senderKey: String,
+        seat: PlayerSeat,
+        playerId: String,
+        reactionId: String,
+        eventId: String,
+        timestampMs: Long
+    ): Boolean {
+        val type = reactionCooldownTracker.recordIfAllowed(senderKey, eventId, reactionId, timestampMs) ?: return false
+        val active = ActiveReaction(
+            eventId = eventId,
+            seat = seat,
+            playerId = playerId,
+            reaction = type,
+            timestampMs = timestampMs
+        )
+        _uiState.update { current ->
+            current.copy(activeReactions = current.activeReactions + (seat to active))
+        }
+        reactionClearJobs[seat]?.cancel()
+        reactionClearJobs[seat] = viewModelScope.launch {
+            delay(2350L)
+            _uiState.update { current ->
+                if (current.activeReactions[seat]?.eventId == eventId) {
+                    current.copy(activeReactions = current.activeReactions - seat)
+                } else {
+                    current
+                }
+            }
+        }
+        return true
+    }
+
+    private fun startCooldownTicker(senderKey: String) {
+        cooldownTickJob?.cancel()
+        cooldownTickJob = viewModelScope.launch {
+            while (true) {
+                val rem = reactionCooldownTracker.remainingCooldownMs(senderKey, System.currentTimeMillis())
+                _uiState.update { it.copy(reactionCooldownRemainingMs = rem) }
+                if (rem <= 0L) break
+                delay(200L)
+            }
+        }
+    }
+
+    private fun triggerTrumpCutEffect(event: TrumpCutEvent) {
+        if (!seenTrumpCutEventIds.add(event.eventId)) return
+        while (seenTrumpCutEventIds.size > 128) {
+            val first = seenTrumpCutEventIds.iterator().next()
+            seenTrumpCutEventIds.remove(first)
+        }
+
+        val settings = settingsState.value
+        if (settings.trumpCutSoundEnabled) {
+            audioManager.playTrumpCut()
+        } else {
+            audioManager.playCardPlace()
+        }
+
+        if (!settings.trumpCutEffectEnabled) return
+
+        trumpCutJob?.cancel()
+        trumpCutJob = viewModelScope.launch {
+            _uiState.update { it.copy(activeTrumpCutEvent = event) }
+            delay(animationController().trumpCutEffectMs)
+            _uiState.update { current ->
+                if (current.activeTrumpCutEvent?.eventId == event.eventId) {
+                    current.copy(activeTrumpCutEvent = null)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    private fun playHandResultAudioOnce(result: HandResult) {
+        val eventId = TrumpCutDetector.buildHandResultEventId(result)
+        if (!seenHandResultEventIds.add(eventId)) return
+        while (seenHandResultEventIds.size > 64) {
+            val first = seenHandResultEventIds.iterator().next()
+            seenHandResultEventIds.remove(first)
+        }
+        when {
+            result.isHakemKot -> audioManager.playHakemKot()
+            result.isKot -> audioManager.playKot()
+            else -> audioManager.playRoundComplete(result.winnerTeam == Team.TEAM_A)
+        }
+    }
+
+    private fun resetTransientEffectState() {
+        trumpCutJob?.cancel()
+        cooldownTickJob?.cancel()
+        reactionClearJobs.values.forEach { it.cancel() }
+        reactionClearJobs.clear()
+        reactionCooldownTracker.reset()
+        seenTrumpCutEventIds.clear()
+        seenHandResultEventIds.clear()
+        lastHostTrumpCutEvent = null
+    }
+
     fun clearSavedGame() {
         audioManager.playTap()
         viewModelScope.launch {
@@ -1427,6 +1760,9 @@ class HokmViewModel(
         flowJob?.cancel()
         bannerJob?.cancel()
         toastJob?.cancel()
+        trumpCutJob?.cancel()
+        cooldownTickJob?.cancel()
+        reactionClearJobs.values.forEach { it.cancel() }
         btManager.release()
         audioManager.release()
     }

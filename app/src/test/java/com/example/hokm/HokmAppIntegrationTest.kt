@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -22,13 +23,21 @@ import com.example.hokm.data.HokmRepository
 import com.example.hokm.data.SettingsDataStore
 import com.example.hokm.engine.Difficulty
 import com.example.hokm.engine.PlayerSeat
+import com.example.hokm.engine.ReactionType
+import com.example.hokm.engine.RuleEngine
+import com.example.hokm.engine.Suit
 import com.example.hokm.ui.BtLobbyRole
+import com.example.hokm.ui.components.HandCompleteOverlay
+import com.example.hokm.ui.components.ReactionPickerPanel
 import com.example.hokm.ui.screens.AboutScreen
 import com.example.hokm.ui.screens.BluetoothLobbyScreen
 import com.example.hokm.ui.screens.MainMenuScreen
 import com.example.hokm.ui.screens.ProfileScreen
+import androidx.compose.ui.test.performTextClearance
+import com.example.hokm.data.PlayerProfileEntity
 import com.example.hokm.ui.screens.SettingsScreen
 import com.example.hokm.ui.screens.SplashScreen
+import com.example.hokm.ui.screens.StatsScreen
 import com.example.ui.theme.CardTheme
 import com.example.ui.theme.HokmProTheme
 import com.example.ui.theme.TableTheme
@@ -149,7 +158,7 @@ class HokmAppIntegrationTest {
     }
 
     @Test
-    fun `profile screen displays photo upload, name input, and all 5 studio 3d avatars`() {
+    fun `profile screen displays photo upload, name input, and all 6 studio 3d avatars`() {
         composeRule.setContent {
             HokmProTheme {
                 ProfileScreen(
@@ -171,9 +180,48 @@ class HokmAppIntegrationTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("profile_upload_photo_button").assertIsDisplayed()
         composeRule.onNodeWithTag("profile_name_input").performScrollTo().assertIsDisplayed()
-        for (id in 0..4) {
+        for (id in 0..5) {
             composeRule.onNodeWithTag("profile_avatar_$id").performScrollTo().assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun `profile screen allows clearing name completely without resetting to default`() {
+        var lastSavedName: String? = null
+        composeRule.setContent {
+            HokmProTheme {
+                ProfileScreen(
+                    playerName = "میلاد",
+                    avatarId = 0,
+                    customAvatarPath = null,
+                    wins = 0,
+                    losses = 0,
+                    kots = 0,
+                    onNameChanged = { lastSavedName = it },
+                    onSelectPresetAvatar = {},
+                    onSaveCustomAvatarPath = {},
+                    onRemoveCustomAvatar = {},
+                    onOpenStats = {},
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("profile_name_input").performScrollTo().performTextClearance()
+        composeRule.waitForIdle()
+        assertEquals("", lastSavedName)
+    }
+
+    @Test
+    fun `datastore saves empty player name without resetting to default`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = SettingsDataStore(context)
+        store.updatePlayerName("میلاد")
+        assertEquals("میلاد", store.getSettingsOnce().playerName)
+        store.updatePlayerName("")
+        assertEquals("", store.getSettingsOnce().playerName)
+        store.updatePlayerName("   ")
+        assertEquals("", store.getSettingsOnce().playerName)
     }
 
     @Test
@@ -273,5 +321,141 @@ class HokmAppIntegrationTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_reset_appearance_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_trump_cut_effect_switch").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_haptic_switch").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_trump_cut_sound_switch").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_intensity_slider").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_reduced_motion_switch").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun `datastore persists gameplay effect toggles, animation intensity, and reduced motion`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = SettingsDataStore(context)
+        store.setTrumpCutEffectEnabled(false)
+        store.setHapticFeedbackEnabled(false)
+        store.setTrumpCutSoundEnabled(false)
+        store.updateAnimationIntensity(1.35f)
+        store.setReducedMotionEnabled(true)
+        val loaded = store.getSettingsOnce()
+        assertEquals(false, loaded.trumpCutEffectEnabled)
+        assertEquals(false, loaded.hapticFeedbackEnabled)
+        assertEquals(false, loaded.trumpCutSoundEnabled)
+        assertEquals(1.35f, loaded.animationIntensity, 0.01f)
+        assertEquals(true, loaded.reducedMotionEnabled)
+    }
+
+    @Test
+    fun `stats screen displays Hakem Kot highlight tile`() {
+        composeRule.setContent {
+            HokmProTheme {
+                StatsScreen(
+                    profile = PlayerProfileEntity(
+                        gamesPlayed = 10,
+                        gamesWon = 7,
+                        gamesLost = 3,
+                        kotsWon = 2,
+                        hakemKotsWon = 1
+                    ),
+                    records = emptyList(),
+                    onResetStats = {},
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("stats_hakem_kot_tile").assertIsDisplayed()
+        composeRule.onNodeWithText("حاکم کت").assertIsDisplayed()
+    }
+
+    @Test
+    fun `launcher icon resources exist and manifest references official icons`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val res = context.resources
+        val pkg = context.packageName
+        assertTrue(res.getIdentifier("ic_launcher", "mipmap", pkg) != 0)
+        assertTrue(res.getIdentifier("ic_launcher_round", "mipmap", pkg) != 0)
+        assertTrue(res.getIdentifier("ic_launcher_logo_fg", "drawable", pkg) != 0)
+        assertTrue(res.getIdentifier("img_avatar_classic_f", "drawable", pkg) != 0)
+        val appInfo = context.applicationInfo
+        assertTrue("Manifest must specify launcher icon resource", appInfo.icon != 0)
+    }
+
+    @Test
+    fun `reaction picker shows all 12 custom 3D stickers and triggers selection`() {
+        var selected: ReactionType? = null
+        composeRule.setContent {
+            HokmProTheme {
+                ReactionPickerPanel(
+                    visible = true,
+                    cooldownRemainingMs = 0L,
+                    onSelect = { selected = it },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("reaction_picker_panel").assertIsDisplayed()
+        ReactionType.entries.forEach { reaction ->
+            composeRule.onNodeWithTag("reaction_item_${reaction.id}").performScrollTo().assertIsDisplayed()
+        }
+        composeRule.onNodeWithTag("reaction_item_crown").performScrollTo().performClick()
+        assertEquals(ReactionType.CROWN, selected)
+    }
+
+    @Test
+    fun `hand complete overlay renders Kot 2 pts and Hakem Kot 3 pts strictly from HandResult`() {
+        val kotResult = RuleEngine.calculateHandResult(
+            handNumber = 1,
+            tricksTeamA = 7,
+            tricksTeamB = 0,
+            hokmSuit = Suit.SPADES,
+            currentHakem = PlayerSeat.SOUTH
+        )
+        composeRule.setContent {
+            HokmProTheme {
+                HandCompleteOverlay(
+                    result = kotResult,
+                    scoreTeamA = 2,
+                    scoreTeamB = 0,
+                    targetPoints = 7,
+                    nextHakemName = "میلاد",
+                    onContinue = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("hand_complete_kot").assertIsDisplayed()
+        composeRule.onNodeWithText("کــــت!").assertIsDisplayed()
+        composeRule.onNodeWithText("۲ امتیاز").assertIsDisplayed()
+        composeRule.onNodeWithText("۷ - ۰").assertIsDisplayed()
+    }
+
+    @Test
+    fun `hand complete overlay renders Hakem Kot 3 pts with crown`() {
+        val hakemKot = RuleEngine.calculateHandResult(
+            handNumber = 2,
+            tricksTeamA = 0,
+            tricksTeamB = 7,
+            hokmSuit = Suit.HEARTS,
+            currentHakem = PlayerSeat.SOUTH
+        )
+        composeRule.setContent {
+            HokmProTheme {
+                HandCompleteOverlay(
+                    result = hakemKot,
+                    scoreTeamA = 0,
+                    scoreTeamB = 3,
+                    targetPoints = 7,
+                    nextHakemName = "سهراب",
+                    onContinue = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("hand_complete_hakem_kot").assertIsDisplayed()
+        composeRule.onNodeWithText("حــــاکم کــــت!").assertIsDisplayed()
+        composeRule.onNodeWithText("۳ امتیاز").assertIsDisplayed()
+        composeRule.onNodeWithText("۷ - ۰").assertIsDisplayed()
     }
 }

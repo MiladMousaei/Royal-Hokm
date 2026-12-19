@@ -29,6 +29,9 @@ class AudioManager {
     var soundEnabled: Boolean = true
 
     @Volatile
+    var trumpCutSoundEnabled: Boolean = true
+
+    @Volatile
     var musicEnabled: Boolean = true
         set(value) {
             field = value
@@ -52,13 +55,35 @@ class AudioManager {
     private val roundLoseBuffer by lazy {
         buildArpeggioSound(doubleArrayOf(329.63, 293.66, 233.08, 220.0), 0.11, 0.45, 0.16)
     }
+    private val trumpCutBuffer by lazy { buildTrumpCutSound() }
+    private val kotBuffer by lazy {
+        // Dramatic royal 2-point fanfare
+        buildArpeggioSound(doubleArrayOf(392.0, 493.88, 587.33, 783.99), 0.08, 0.65, 0.24)
+    }
+    private val hakemKotBuffer by lazy {
+        // Majestic royal crown fanfare chord progression for 3-point Hakem Kot
+        buildHakemKotSound()
+    }
     private val clickBuffer by lazy { buildTapSound() }
+    private val emojiSelectBuffer by lazy { buildEmojiPopSound() }
 
     fun playCardPlace() = playPcmIfEnabled(cardPlayBuffer)
 
     fun playCardDeal() = playPcmIfEnabled(cardDealBuffer)
 
     fun playHokmSelected() = playPcmIfEnabled(hokmSelectBuffer)
+
+    fun playEmojiSelect() = playPcmIfEnabled(emojiSelectBuffer)
+
+    fun playTrumpCut() {
+        if (soundEnabled && trumpCutSoundEnabled) {
+            scope.launch { playPcmDirect(trumpCutBuffer) }
+        }
+    }
+
+    fun playKot() = playPcmIfEnabled(kotBuffer)
+
+    fun playHakemKot() = playPcmIfEnabled(hakemKotBuffer)
 
     fun playTrickWin(isOurTeam: Boolean) {
         playPcmIfEnabled(if (isOurTeam) trickWinBuffer else trickLoseBuffer)
@@ -188,6 +213,20 @@ class AudioManager {
         return out
     }
 
+    private fun buildEmojiPopSound(): ShortArray {
+        val durationSec = 0.085
+        val count = (sampleRate * durationSec).toInt()
+        val out = ShortArray(count)
+        for (i in 0 until count) {
+            val t = i.toDouble() / sampleRate
+            val freq = 540.0 + (t * 6200.0).coerceAtMost(520.0)
+            val env = (t / 0.008).coerceAtMost(1.0) * exp(-t * 36.0)
+            val sample = (sin(2.0 * PI * freq * t) + 0.25 * sin(4.0 * PI * freq * t)) * env * 0.22
+            out[i] = (sample.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
+        }
+        return out
+    }
+
     private fun buildChordSound(freqs: DoubleArray, durationSec: Double, volume: Double): ShortArray {
         val count = (sampleRate * durationSec).toInt()
         val out = ShortArray(count)
@@ -243,6 +282,69 @@ class AudioManager {
             val fifth = 0.14 * sin(2.0 * PI * (freq * 1.5) * t) * exp(-t * 3.0)
             val sample = (fundamental + overtone + fifth) * env * volume
             out[i] = (sample.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
+        }
+        return out
+    }
+
+    /**
+     * Crisp metallic golden slash + deep felt impact thump for authentic trump cut («بُریدم!»).
+     */
+    private fun buildTrumpCutSound(): ShortArray {
+        val durationSec = 0.34
+        val count = (sampleRate * durationSec).toInt()
+        val out = ShortArray(count)
+        val rng = Random(99)
+        var lastNoise = 0.0
+        for (i in 0 until count) {
+            val t = i.toDouble() / sampleRate
+            // Fast upward metallic sweep for the cut glint
+            val slashFreq = 520.0 + (t * 2800.0).coerceAtMost(980.0)
+            val slashEnv = exp(-t * 14.0)
+            val slash = (sin(2.0 * PI * slashFreq * t) * 0.35 + sin(4.0 * PI * slashFreq * t) * 0.18) * slashEnv
+            // Punchy low impact thud
+            val thudFreq = (185.0 - t * 620.0).coerceAtLeast(52.0)
+            val thudEnv = exp(-t * 24.0)
+            val thud = sin(2.0 * PI * thudFreq * t) * thudEnv * 0.52
+            // Filtered snap texture
+            val n = rng.nextDouble(-1.0, 1.0)
+            lastNoise = lastNoise * 0.4 + n * 0.6
+            val snap = lastNoise * exp(-t * 36.0) * 0.25
+            // Subtle golden chime tail
+            val chime = (sin(2.0 * PI * 880.0 * t) + 0.5 * sin(2.0 * PI * 1318.5 * t)) * exp(-t * 7.2) * 0.14
+            val sample = (slash + thud + snap + chime) * 0.72
+            out[i] = (sample.coerceIn(-1.0, 1.0) * Short.MAX_VALUE).toInt().toShort()
+        }
+        return out
+    }
+
+    /**
+     * Royal brass-like chord + shimmering crown arpeggio for 3-point Hakem Kot.
+     */
+    private fun buildHakemKotSound(): ShortArray {
+        val durationSec = 1.05
+        val count = (sampleRate * durationSec).toInt()
+        val out = ShortArray(count)
+        val arp = doubleArrayOf(293.66, 369.99, 440.0, 587.33, 739.99, 880.0)
+        val chord = doubleArrayOf(293.66, 440.0, 587.33)
+        for (i in 0 until count) {
+            val t = i.toDouble() / sampleRate
+            var sum = 0.0
+            for ((idx, f) in arp.withIndex()) {
+                val nt = t - idx * 0.075
+                if (nt >= 0.0) {
+                    val env = (nt / 0.015).coerceAtMost(1.0) * exp(-nt * 4.2)
+                    sum += (sin(2.0 * PI * f * nt) + 0.28 * sin(4.0 * PI * f * nt)) * env * 0.26
+                }
+            }
+            val chordT = t - 0.30
+            if (chordT >= 0.0) {
+                val env = (chordT / 0.03).coerceAtMost(1.0) * exp(-chordT * 2.5)
+                for (cf in chord) {
+                    sum += (sin(2.0 * PI * cf * chordT) + 0.18 * sin(4.0 * PI * cf * chordT)) * env * 0.14
+                }
+            }
+            val sample = sum.coerceIn(-1.0, 1.0)
+            out[i] = (sample * Short.MAX_VALUE).toInt().toShort()
         }
         return out
     }

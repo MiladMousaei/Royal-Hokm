@@ -8,6 +8,7 @@ import com.example.hokm.bluetooth.BtRoomPlayer
 import com.example.hokm.bluetooth.BtRoomState
 import com.example.hokm.bluetooth.HostMoveValidator
 import com.example.hokm.bluetooth.MessageDeduplicator
+import com.example.hokm.bluetooth.PlayerReactionPayload
 import com.example.hokm.bluetooth.ProjectedGameSnapshot
 import com.example.hokm.engine.Card
 import com.example.hokm.engine.DeckManager
@@ -16,11 +17,15 @@ import com.example.hokm.engine.GameEngine
 import com.example.hokm.engine.GameMode
 import com.example.hokm.engine.PlayerManager
 import com.example.hokm.engine.PlayerSeat
+import com.example.hokm.engine.Rank
 import com.example.hokm.engine.RuleEngine
 import com.example.hokm.engine.Suit
+import com.example.hokm.engine.Team
+import com.example.hokm.engine.TrumpCutEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
@@ -242,5 +247,81 @@ class BluetoothProtocolTest {
         assertTrue(HostMoveValidator.validateSenderSeat(PlayerSeat.WEST, PlayerSeat.WEST))
         assertFalse(HostMoveValidator.validateSenderSeat(PlayerSeat.WEST, PlayerSeat.NORTH))
         assertFalse(HostMoveValidator.validateSenderSeat(null, PlayerSeat.EAST))
+    }
+
+    @Test
+    fun `player reaction message round-trips cleanly and rejects invalid or duplicate payloads`() {
+        val payload = PlayerReactionPayload(
+            playerId = "میلاد",
+            seat = PlayerSeat.EAST,
+            reactionId = "crown",
+            timestamp = 1712345678L,
+            eventId = "rx_EAST_1"
+        )
+        val env = BtEnvelope(
+            msgId = "rx-msg-1",
+            seq = 12L,
+            type = BtMessageType.PLAYER_REACTION,
+            senderRole = "GUEST",
+            payload = payload.toPayload()
+        )
+        val decodedEnv = BtEnvelope.decode(env.encode())
+        assertNotNull(decodedEnv)
+        assertEquals(BtMessageType.PLAYER_REACTION, decodedEnv!!.type)
+        val decodedPayload = PlayerReactionPayload.fromPayload(decodedEnv.payload)
+        assertNotNull(decodedPayload)
+        assertEquals(payload, decodedPayload)
+
+        // Invalid reaction id or blank eventId must be dropped
+        assertNull(PlayerReactionPayload.fromPayload(payload.toPayload() + ("reactionId" to "invalid_sticker")))
+        assertNull(PlayerReactionPayload.fromPayload(payload.toPayload() + ("eventId" to "")))
+        assertNull(PlayerReactionPayload.fromPayload(payload.toPayload() + ("playerId" to "  ")))
+
+        // Deduplicator rejects duplicate reaction msgId without breaking turn sequencing
+        val dedup = MessageDeduplicator()
+        assertTrue(dedup.shouldAccept(BtEnvelope("play-1", 10L, BtMessageType.CARD_PLAYED, "GUEST")))
+        assertTrue(dedup.shouldAccept(BtEnvelope("rx-1", 5L, BtMessageType.PLAYER_REACTION, "GUEST")))
+        assertFalse(dedup.shouldAccept(BtEnvelope("rx-1", 11L, BtMessageType.PLAYER_REACTION, "GUEST")))
+        assertTrue(dedup.shouldAccept(BtEnvelope("play-2", 11L, BtMessageType.CARD_PLAYED, "GUEST")))
+    }
+
+    @Test
+    fun `projected snapshot preserves trump cut eventId and hakem kot hand result`() {
+        val engine = GameEngine(DeckManager(Random(909)))
+        val profiles = PlayerManager.buildSeatProfiles("میزبان", 0, GameMode.BLUETOOTH_MULTIPLAYER)
+        var state = engine.createNewMatch(
+            gameMode = GameMode.BLUETOOTH_MULTIPLAYER,
+            difficulty = Difficulty.MEDIUM,
+            targetMatchPoints = 7,
+            seatProfiles = profiles,
+            initialHakem = PlayerSeat.SOUTH
+        )
+        state = engine.finishInitialDeal(state)
+        state = engine.selectHokm(state, Suit.SPADES)
+        val hakemKot = RuleEngine.calculateHandResult(1, 0, 7, Suit.SPADES, PlayerSeat.SOUTH)
+        state = state.copy(lastHandResult = hakemKot)
+
+        val cutEvent = TrumpCutEvent(
+            eventId = "cut_1_3_EAST_SA",
+            seat = PlayerSeat.EAST,
+            card = Card(Suit.SPADES, Rank.ACE),
+            previousWinnerSeat = PlayerSeat.SOUTH,
+            previousWinnerCard = Card(Suit.HEARTS, Rank.KING),
+            timestampMs = 1712345999L
+        )
+        val projected = ProjectedGameSnapshot.fromHostState(
+            state = state,
+            recipientSeat = PlayerSeat.EAST,
+            pairing = BtMatchPairing.COMPETITIVE,
+            lastTrumpCutEvent = cutEvent
+        )
+        val roundTrip = ProjectedGameSnapshot.fromPayload(projected.toPayload())
+        assertNotNull(roundTrip)
+        assertEquals(cutEvent, roundTrip?.lastTrumpCutEvent)
+        val result = requireNotNull(roundTrip?.lastHandResult)
+        assertTrue(result.isKot)
+        assertTrue(result.isHakemKot)
+        assertEquals(3, result.pointsAwarded)
+        assertEquals(Team.TEAM_B, result.winnerTeam)
     }
 }

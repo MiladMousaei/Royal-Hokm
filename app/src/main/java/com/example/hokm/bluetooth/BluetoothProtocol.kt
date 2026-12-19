@@ -7,10 +7,12 @@ import com.example.hokm.engine.GameState
 import com.example.hokm.engine.HandResult
 import com.example.hokm.engine.PlayedCard
 import com.example.hokm.engine.PlayerSeat
+import com.example.hokm.engine.ReactionType
 import com.example.hokm.engine.RuleEngine
 import com.example.hokm.engine.Suit
 import com.example.hokm.engine.Team
 import com.example.hokm.engine.TrickRecord
+import com.example.hokm.engine.TrumpCutEvent
 import java.util.UUID
 
 /**
@@ -30,6 +32,7 @@ enum class BtMessageType {
     GAME_FINISHED,
     RECONNECT,
     GAME_STATE_SYNC,
+    PLAYER_REACTION,
     HEARTBEAT,
     ERROR_REJECT
 }
@@ -307,7 +310,11 @@ class MessageDeduplicator(private val maxHistory: Int = 512) {
         if (envelope.msgId.isBlank()) return false
         if (envelope.msgId in seenIds) return false
         val lastSeq = lastSeqBySender[senderKey]
-        if (envelope.type != BtMessageType.HEARTBEAT && envelope.type != BtMessageType.RECONNECT) {
+        if (
+            envelope.type != BtMessageType.HEARTBEAT &&
+            envelope.type != BtMessageType.RECONNECT &&
+            envelope.type != BtMessageType.PLAYER_REACTION
+        ) {
             if (lastSeq != null && envelope.seq <= lastSeq) return false
             lastSeqBySender[senderKey] = envelope.seq
         }
@@ -357,7 +364,8 @@ data class ProjectedGameSnapshot(
     val roomMode: BtRoomMode = BtRoomMode.TWO_PLAYER_AI,
     val onlineSeats: Set<PlayerSeat> = emptySet(),
     val matchStartTimeMillis: Long,
-    val statusMessage: String
+    val statusMessage: String,
+    val lastTrumpCutEvent: TrumpCutEvent? = null
 ) {
     fun toPayload(): Map<String, String> {
         val map = mutableMapOf<String, String>()
@@ -397,6 +405,16 @@ data class ProjectedGameSnapshot(
         map["onlineSeats"] = onlineSeats.joinToString(",") { it.name }
         map["startTime"] = matchStartTimeMillis.toString()
         map["status"] = statusMessage
+        lastTrumpCutEvent?.let { cut ->
+            map["cutEvent"] = listOf(
+                cut.eventId,
+                cut.seat.name,
+                cut.card.id,
+                cut.previousWinnerSeat.name,
+                cut.previousWinnerCard.id,
+                cut.timestampMs.toString()
+            ).joinToString(",")
+        }
         return map
     }
 
@@ -406,7 +424,8 @@ data class ProjectedGameSnapshot(
             recipientSeat: PlayerSeat,
             pairing: BtMatchPairing,
             roomMode: BtRoomMode = BtRoomMode.TWO_PLAYER_AI,
-            onlineSeats: Set<PlayerSeat> = emptySet()
+            onlineSeats: Set<PlayerSeat> = emptySet(),
+            lastTrumpCutEvent: TrumpCutEvent? = null
         ): ProjectedGameSnapshot {
             return ProjectedGameSnapshot(
                 viewerSeat = recipientSeat,
@@ -433,7 +452,8 @@ data class ProjectedGameSnapshot(
                 roomMode = roomMode,
                 onlineSeats = onlineSeats,
                 matchStartTimeMillis = state.matchStartTimeMillis,
-                statusMessage = state.statusMessage
+                statusMessage = state.statusMessage,
+                lastTrumpCutEvent = lastTrumpCutEvent
             )
         }
 
@@ -502,7 +522,62 @@ data class ProjectedGameSnapshot(
                     roomMode = roomMode,
                     onlineSeats = onlineSeats,
                     matchStartTimeMillis = map["startTime"]?.toLongOrNull() ?: System.currentTimeMillis(),
-                    statusMessage = map["status"].orEmpty()
+                    statusMessage = map["status"].orEmpty(),
+                    lastTrumpCutEvent = map["cutEvent"]?.takeIf { it.isNotBlank() }?.let { raw ->
+                        runCatching {
+                            val parts = raw.split(',')
+                            if (parts.size < 6) return@runCatching null
+                            TrumpCutEvent(
+                                eventId = parts[0],
+                                seat = PlayerSeat.valueOf(parts[1]),
+                                card = Card.fromId(parts[2]),
+                                previousWinnerSeat = PlayerSeat.valueOf(parts[3]),
+                                previousWinnerCard = Card.fromId(parts[4]),
+                                timestampMs = parts[5].toLong()
+                            )
+                        }.getOrNull()
+                    }
+                )
+            }.getOrNull()
+        }
+    }
+}
+
+/**
+ * Validated payload for [BtMessageType.PLAYER_REACTION].
+ * Purely cosmetic — never modifies game state, score, or turn order.
+ */
+data class PlayerReactionPayload(
+    val playerId: String,
+    val seat: PlayerSeat,
+    val reactionId: String,
+    val timestamp: Long,
+    val eventId: String
+) {
+    fun toPayload(): Map<String, String> = mapOf(
+        "playerId" to playerId,
+        "seat" to seat.name,
+        "reactionId" to reactionId,
+        "timestamp" to timestamp.toString(),
+        "eventId" to eventId
+    )
+
+    companion object {
+        fun fromPayload(map: Map<String, String>): PlayerReactionPayload? {
+            return runCatching {
+                val playerId = map["playerId"].orEmpty().trim()
+                val seat = PlayerSeat.valueOf(map.getValue("seat"))
+                val reactionId = map.getValue("reactionId").trim()
+                if (ReactionType.fromId(reactionId) == null) return null
+                val timestamp = map["timestamp"]?.toLongOrNull() ?: return null
+                val eventId = map["eventId"].orEmpty().trim()
+                if (eventId.isBlank() || playerId.isBlank()) return null
+                PlayerReactionPayload(
+                    playerId = playerId,
+                    seat = seat,
+                    reactionId = reactionId,
+                    timestamp = timestamp,
+                    eventId = eventId
                 )
             }.getOrNull()
         }

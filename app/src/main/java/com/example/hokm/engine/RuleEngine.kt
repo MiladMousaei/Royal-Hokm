@@ -54,6 +54,33 @@ object RuleEngine {
         }
     }
 
+    /**
+     * Authoritative rule check for an authentic trump cut («بُریدم!»).
+     *
+     * True ONLY when ALL hold:
+     * 1. At least one card was already played in the trick ([trickBeforePlay] is non-empty).
+     * 2. The trick was led with a NON-trump suit (`leadSuit != trumpSuit`).
+     * 3. [playedCard] is of [trumpSuit].
+     * 4. [playedCard] changes the winning card/seat by beating the previous trick winner.
+     */
+    fun isTrumpCutPlay(
+        trickBeforePlay: List<PlayedCard>,
+        playedCard: Card,
+        seat: PlayerSeat,
+        trumpSuit: Suit
+    ): Boolean {
+        if (trickBeforePlay.isEmpty()) return false
+        val leadSuit = trickBeforePlay.first().card.suit
+        if (leadSuit == trumpSuit) return false
+        if (playedCard.suit != trumpSuit) return false
+
+        val previousWinner = determineTrickWinner(trickBeforePlay, trumpSuit)
+        val newWinner = determineTrickWinner(trickBeforePlay + PlayedCard(seat, playedCard), trumpSuit)
+        return newWinner.seat == seat &&
+            newWinner.card == playedCard &&
+            !(previousWinner.seat == seat && previousWinner.card == playedCard)
+    }
+
     fun calculateHandResult(
         handNumber: Int,
         tricksTeamA: Int,

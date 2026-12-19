@@ -7,12 +7,15 @@ import com.example.hokm.engine.PlayerSeat
  * to ensure crisp, responsive, frame-drop-free card motion on all devices.
  */
 class AnimationController(
-    val speedMultiplier: Float = 1.0f
+    val speedMultiplier: Float = 1.0f,
+    val intensityMultiplier: Float = 1.0f
 ) {
     private fun scaled(baseMs: Long): Long {
         val factor = speedMultiplier.coerceIn(0.6f, 1.6f)
         return (baseMs / factor).toLong().coerceAtLeast(90L)
     }
+
+    val safeIntensity: Float get() = intensityMultiplier.coerceIn(0.4f, 1.5f)
 
     val dealInitialMs: Long get() = scaled(680L)
     val dealRemainingMs: Long get() = scaled(640L)
@@ -23,6 +26,9 @@ class AnimationController(
     val trickSweepMs: Long get() = scaled(360L)
     val cardFlightMs: Int get() = scaled(320L).toInt()
     val bannerDurationMs: Long get() = scaled(1200L)
+    val trumpCutEffectMs: Long get() = scaled(1050L)
+    val trumpCutShakeMs: Int get() = 310
+    val trumpCutShakeAmplitudeDp: Float get() = 5.5f * safeIntensity
 
     /**
      * Natural slight rotation jitter per seat so played cards rest organically on the felt.

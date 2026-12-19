@@ -22,7 +22,7 @@ private val Context.hokmSettingsDataStore: DataStore<Preferences> by preferences
 )
 
 data class AppSettings(
-    val playerName: String = "بازیکن",
+    val playerName: String = "",
     val avatarId: Int = 0,
     val customAvatarPath: String? = null,
     val difficultyName: String = Difficulty.MEDIUM.name,
@@ -32,7 +32,12 @@ data class AppSettings(
     val soundEnabled: Boolean = true,
     val musicEnabled: Boolean = true,
     val singleTapPlay: Boolean = false,
-    val animationSpeed: Float = 1.0f
+    val animationSpeed: Float = 1.0f,
+    val trumpCutEffectEnabled: Boolean = true,
+    val hapticFeedbackEnabled: Boolean = true,
+    val trumpCutSoundEnabled: Boolean = true,
+    val animationIntensity: Float = 1.0f,
+    val reducedMotionEnabled: Boolean = false
 ) {
     val difficulty: Difficulty
         get() = runCatching { Difficulty.valueOf(difficultyName) }.getOrDefault(Difficulty.MEDIUM)
@@ -55,11 +60,16 @@ class SettingsDataStore(private val context: Context) {
         val MUSIC_ENABLED = booleanPreferencesKey("music_enabled")
         val SINGLE_TAP_PLAY = booleanPreferencesKey("single_tap_play")
         val ANIMATION_SPEED = floatPreferencesKey("animation_speed")
+        val TRUMP_CUT_EFFECT = booleanPreferencesKey("trump_cut_effect_enabled")
+        val HAPTIC_FEEDBACK = booleanPreferencesKey("haptic_feedback_enabled")
+        val TRUMP_CUT_SOUND = booleanPreferencesKey("trump_cut_sound_enabled")
+        val ANIMATION_INTENSITY = floatPreferencesKey("animation_intensity")
+        val REDUCED_MOTION = booleanPreferencesKey("reduced_motion_enabled")
     }
 
     val settingsFlow: Flow<AppSettings> = context.hokmSettingsDataStore.data.map { prefs ->
         AppSettings(
-            playerName = prefs[Keys.PLAYER_NAME] ?: "بازیکن",
+            playerName = prefs[Keys.PLAYER_NAME] ?: "",
             avatarId = prefs[Keys.AVATAR_ID] ?: 0,
             customAvatarPath = prefs[Keys.CUSTOM_AVATAR_PATH]?.takeIf { it.isNotBlank() },
             difficultyName = prefs[Keys.DIFFICULTY] ?: Difficulty.MEDIUM.name,
@@ -69,15 +79,20 @@ class SettingsDataStore(private val context: Context) {
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
             musicEnabled = prefs[Keys.MUSIC_ENABLED] ?: true,
             singleTapPlay = prefs[Keys.SINGLE_TAP_PLAY] ?: false,
-            animationSpeed = prefs[Keys.ANIMATION_SPEED] ?: 1.0f
+            animationSpeed = prefs[Keys.ANIMATION_SPEED] ?: 1.0f,
+            trumpCutEffectEnabled = prefs[Keys.TRUMP_CUT_EFFECT] ?: true,
+            hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
+            trumpCutSoundEnabled = prefs[Keys.TRUMP_CUT_SOUND] ?: true,
+            animationIntensity = prefs[Keys.ANIMATION_INTENSITY] ?: 1.0f,
+            reducedMotionEnabled = prefs[Keys.REDUCED_MOTION] ?: false
         )
     }
 
     suspend fun getSettingsOnce(): AppSettings = settingsFlow.first()
 
     suspend fun updatePlayerName(name: String) {
-        val clean = name.trim().take(16).ifEmpty { "بازیکن" }
-        context.hokmSettingsDataStore.edit { it[Keys.PLAYER_NAME] = clean }
+        val clean = name.take(20)
+        context.hokmSettingsDataStore.edit { it[Keys.PLAYER_NAME] = if (clean.isBlank()) "" else clean }
     }
 
     suspend fun updateAvatarId(id: Int) {
@@ -128,5 +143,25 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun updateAnimationSpeed(speed: Float) {
         context.hokmSettingsDataStore.edit { it[Keys.ANIMATION_SPEED] = speed.coerceIn(0.7f, 1.5f) }
+    }
+
+    suspend fun setTrumpCutEffectEnabled(enabled: Boolean) {
+        context.hokmSettingsDataStore.edit { it[Keys.TRUMP_CUT_EFFECT] = enabled }
+    }
+
+    suspend fun setHapticFeedbackEnabled(enabled: Boolean) {
+        context.hokmSettingsDataStore.edit { it[Keys.HAPTIC_FEEDBACK] = enabled }
+    }
+
+    suspend fun setTrumpCutSoundEnabled(enabled: Boolean) {
+        context.hokmSettingsDataStore.edit { it[Keys.TRUMP_CUT_SOUND] = enabled }
+    }
+
+    suspend fun updateAnimationIntensity(intensity: Float) {
+        context.hokmSettingsDataStore.edit { it[Keys.ANIMATION_INTENSITY] = intensity.coerceIn(0.4f, 1.5f) }
+    }
+
+    suspend fun setReducedMotionEnabled(enabled: Boolean) {
+        context.hokmSettingsDataStore.edit { it[Keys.REDUCED_MOTION] = enabled }
     }
 }

@@ -144,21 +144,28 @@ fun StatsScreen(
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     HighlightStatTile(
-                        title = "بهترین برد پیاپی",
+                        title = "برد پیاپی",
                         value = profile.bestStreak.toPersianDigits(),
                         icon = Icons.Rounded.LocalFireDepartment,
                         accent = Color(0xFFFFB74D),
                         modifier = Modifier.weight(1f)
                     )
                     HighlightStatTile(
-                        title = "کت‌های کسب‌شده",
+                        title = "کُت",
                         value = profile.kotsWon.toPersianDigits(),
                         icon = Icons.Rounded.EmojiEvents,
                         accent = GoldHighlight,
                         modifier = Modifier.weight(1f)
+                    )
+                    HighlightStatTile(
+                        title = "حاکم کت",
+                        value = profile.hakemKotsWon.toPersianDigits(),
+                        icon = Icons.Rounded.EmojiEvents,
+                        accent = Color(0xFFFFD54F),
+                        modifier = Modifier.weight(1f).testTag("stats_hakem_kot_tile")
                     )
                 }
             }

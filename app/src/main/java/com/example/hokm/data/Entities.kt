@@ -9,7 +9,7 @@ import com.example.hokm.engine.ScoreManager
 @Entity(tableName = "player_profile")
 data class PlayerProfileEntity(
     @PrimaryKey val id: Int = 1,
-    val playerName: String = "بازیکن",
+    val playerName: String = "",
     val avatarId: Int = 0,
     val difficultyName: String = Difficulty.MEDIUM.name,
     val gameModeName: String = GameMode.SINGLE_PLAYER.name,

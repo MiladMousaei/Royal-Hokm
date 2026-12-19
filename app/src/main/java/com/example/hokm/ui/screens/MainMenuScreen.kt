@@ -94,13 +94,18 @@ fun MainMenuScreen(
     onOpenAbout: () -> Unit
 ) {
     val currentDifficulty = settings.difficulty
-    val infinite = rememberInfiniteTransition(label = "menu_glow")
-    val crestGlowAlpha by infinite.animateFloat(
-        initialValue = 0.20f,
-        targetValue = 0.48f,
-        animationSpec = infiniteRepeatable(tween(2400), RepeatMode.Reverse),
-        label = "crest_glow"
-    )
+    val crestGlowAlpha = if (settings.reducedMotionEnabled) {
+        0.30f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "menu_glow")
+        val animated by infinite.animateFloat(
+            initialValue = 0.20f,
+            targetValue = 0.48f,
+            animationSpec = infiniteRepeatable(tween(2400), RepeatMode.Reverse),
+            label = "crest_glow"
+        )
+        animated
+    }
 
     HokmTableBackground(showInnerOval = true) {
         Column(
@@ -144,7 +149,7 @@ fun MainMenuScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
-                                    text = settings.playerName.ifBlank { "بازیکن" },
+                                    text = settings.playerName.ifBlank { "نام بازیکن" },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = IvoryText,
                                     fontWeight = FontWeight.Bold

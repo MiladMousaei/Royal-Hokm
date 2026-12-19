@@ -113,7 +113,13 @@ fun ProfileScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var nameInput by remember(playerName) { mutableStateOf(playerName) }
+    var nameInput by remember { mutableStateOf(playerName) }
+    var hasUserEditedName by remember { mutableStateOf(false) }
+    LaunchedEffect(playerName) {
+        if (!hasUserEditedName) {
+            nameInput = playerName
+        }
+    }
     var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var photoStatusMsg by remember { mutableStateOf<String?>(null) }
     val hasCustomPhoto = !customAvatarPath.isNullOrBlank()
@@ -197,9 +203,9 @@ fun ProfileScreen(
                     }
 
                     Text(
-                        text = nameInput.ifBlank { "بازیکن" },
+                        text = nameInput.ifBlank { "نام بازیکن" },
                         style = MaterialTheme.typography.titleLarge,
-                        color = GoldHighlight,
+                        color = if (nameInput.isBlank()) IvoryTextMuted else GoldHighlight,
                         fontWeight = FontWeight.Bold
                     )
 
@@ -280,11 +286,17 @@ fun ProfileScreen(
                     OutlinedTextField(
                         value = nameInput,
                         onValueChange = { updated ->
-                            val trimmed = updated.take(20)
-                            nameInput = trimmed
-                            onNameChanged(trimmed)
+                            val clean = updated.take(20)
+                            hasUserEditedName = true
+                            nameInput = clean
+                            onNameChanged(clean)
                         },
-                        placeholder = { Text("نام نمایشی روی میز و بلوتوث", color = IvoryTextMuted) },
+                        placeholder = {
+                            Text(
+                                text = "نام بازیکن",
+                                color = IvoryTextMuted.copy(alpha = 0.6f)
+                            )
+                        },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = RoyalGold,
@@ -375,9 +387,9 @@ fun ProfileScreen(
                         }
                     }
 
-                    // 2-row balanced showcase for the 5 studio 3D avatars (3 on top, 2 centered below)
+                    // Balanced 3x2 grid for all 6 studio 3D avatars (3 male on top, 3 female below)
                     val topRow = PlayerManager.avatarOptions.take(3)
-                    val bottomRow = PlayerManager.avatarOptions.drop(3)
+                    val bottomRow = PlayerManager.avatarOptions.drop(3).take(3)
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -401,10 +413,8 @@ fun ProfileScreen(
                     }
 
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 24.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         bottomRow.forEach { av ->
                             AvatarShowcaseCard(
