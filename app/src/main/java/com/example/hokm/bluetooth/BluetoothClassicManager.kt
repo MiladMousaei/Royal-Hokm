@@ -6,11 +6,22 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
+import android.bluetooth.le.AdvertiseCallback
+import android.bluetooth.le.AdvertiseData
+import android.bluetooth.le.AdvertiseSettings
+import android.bluetooth.le.BluetoothLeAdvertiser
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.os.ParcelUuid
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,7 +42,6 @@ import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -47,23 +57,36 @@ sealed interface BtClientEvent {
 }
 
 /**
- * Multi-client Bluetooth Classic RFCOMM transport layer for HOKM ROYALE – MLD TECH.
+ * Hybrid Bluetooth Classic RFCOMM + BLE Room Beacon transport layer for HOKM ROYALE – MLD TECH.
  *
- * Supports:
- * - 2 PLAYERS + 2 AI (Host accepts 1 remote client)
- * - 4 PLAYERS BLUETOOTH (Host accepts up to 3 simultaneous remote RFCOMM clients)
- * - Per-client reader coroutine, heartbeat timer, and [MessageDeduplicator]
- * - Automatic re-open of Host accept loop when a client drops mid-match (for reconnect)
- * - Guest single-socket RFCOMM client with active BroadcastReceiver discovery & auto-reconnect
- * - Full runtime permission checks via [BluetoothPermissionHelper] for Android 7–16+ (API 24–37)
+ * Root-cause fixes included:
+ * 1. Dual RFCOMM server sockets on Host:
+ *    - Secure socket ([SERVICE_UUID]) for standard authenticated gameplay.
+ *    - Insecure socket ([INFO_PROBE_UUID]) for zero-popup `ROOM_INFO_REQUEST` metadata probes
+ *      and fallback unpaired connection on OEM stacks that reject secure-to-insecure probes.
+ * 2. Full Android 12s Classic Discovery window (`ACTION_FOUND` + `ACTION_UUID` SDP) —
+ *    no longer prematurely cancelled at 4.2s.
+ * 3. Parallel BLE Advertising (Host, compact 9-byte manufacturer payload in ScanResponse)
+ *    & BLE Scanning (Guest) so unpaired phones detect active HOKM ROYALE rooms instantly.
+ * 4. Real `ACTION_SCAN_MODE_CHANGED` & `ACTION_REQUEST_DISCOVERABLE` (300s) tracking so
+ *    denying discoverability shows a clear warning instead of falsely advertising the room.
+ * 5. `ACTION_BOND_STATE_CHANGED` tracking so standard Android pairing displays
+ *    `WAITING_CONFIRMATION` ("در انتظار تأیید اتصال").
+ * 6. Structured `Log` diagnostics (`TAG = "HokmBtManager"`) on every lifecycle step.
  */
 class BluetoothClassicManager(
     private val context: Context
 ) {
     companion object {
-        val SERVICE_UUID: UUID = UUID.fromString("8f4b2c1a-7d3e-4e92-a516-4d4c44544543")
-        const val SERVICE_NAME = "HOKM_ROYALE_MLD_TECH"
+        const val TAG = "HokmBtManager"
+        val SERVICE_UUID: UUID = BleRoomBeacon.CLASSIC_SERVICE_UUID
+        val INFO_PROBE_UUID: UUID = BleRoomBeacon.INFO_PROBE_UUID
+        const val SERVICE_NAME = BleRoomBeacon.CLASSIC_SERVICE_NAME
+        const val INFO_PROBE_SERVICE_NAME = BleRoomBeacon.INFO_PROBE_SERVICE_NAME
         const val HOST_CLIENT_ID = "HOST"
+        const val DISCOVERABLE_DURATION_SEC = 300
+        private const val CLASSIC_DISCOVERY_TIMEOUT_MS = 12_500L
+        private const val PROBE_SOCKET_TIMEOUT_MS = 3_500L
     }
 
     private data class ClientSession(
@@ -94,8 +117,26 @@ class BluetoothClassicManager(
     private val _isBluetoothEnabledState = MutableStateFlow(false)
     val isBluetoothEnabledState: StateFlow<Boolean> = _isBluetoothEnabledState.asStateFlow()
 
+    private val _isDiscoverable = MutableStateFlow(false)
+    val isDiscoverable: StateFlow<Boolean> = _isDiscoverable.asStateFlow()
+
+    private val _discoverableRejected = MutableStateFlow(false)
+    val discoverableRejected: StateFlow<Boolean> = _discoverableRejected.asStateFlow()
+
+    private val _isBleSupported = MutableStateFlow(false)
+    val isBleSupported: StateFlow<Boolean> = _isBleSupported.asStateFlow()
+
+    private val _isBleAdvertising = MutableStateFlow(false)
+    val isBleAdvertising: StateFlow<Boolean> = _isBleAdvertising.asStateFlow()
+
+    private val _bleStatusMessage = MutableStateFlow<String?>(null)
+    val bleStatusMessage: StateFlow<String?> = _bleStatusMessage.asStateFlow()
+
     private val _discoveredDevices = MutableStateFlow<List<DiscoveredDeviceItem>>(emptyList())
     val discoveredDevices: StateFlow<List<DiscoveredDeviceItem>> = _discoveredDevices.asStateFlow()
+
+    private val _discoveredDeviceCount = MutableStateFlow(0)
+    val discoveredDeviceCount: StateFlow<Int> = _discoveredDeviceCount.asStateFlow()
 
     private val _discoveredRooms = MutableStateFlow<List<RoomInfoSnapshot>>(emptyList())
     val discoveredRooms: StateFlow<List<RoomInfoSnapshot>> = _discoveredRooms.asStateFlow()
@@ -115,24 +156,36 @@ class BluetoothClassicManager(
     private val _clientEvents = MutableSharedFlow<BtClientEvent>(extraBufferCapacity = 32)
     val clientEvents: SharedFlow<BtClientEvent> = _clientEvents.asSharedFlow()
 
-    // Host multi-client socket pool
+    // Host multi-client socket pool (secure gameplay + insecure info/fallback)
     private val hostClients = ConcurrentHashMap<String, ClientSession>()
     private var maxRemoteClients: Int = 1
     private var serverSocket: BluetoothServerSocket? = null
+    private var insecureServerSocket: BluetoothServerSocket? = null
     private var acceptJob: Job? = null
+    private var insecureAcceptJob: Job? = null
     private var hostHeartbeatJob: Job? = null
+    private var bleAdvertiser: BluetoothLeAdvertiser? = null
     @Volatile
     private var hostRoomInfoProvider: (() -> RoomInfoSnapshot?)? = null
 
-    // Guest single-socket & real room probing state
+    // Guest single-socket & hybrid discovery/probing state
     private var guestSession: ClientSession? = null
     private var guestHeartbeatJob: Job? = null
     private var reconnectJob: Job? = null
+    private var discoveryWatchdogJob: Job? = null
     private var probeJob: Job? = null
-    private val probeQueue = ConcurrentLinkedQueue<DiscoveredDeviceItem>()
+    private var bleScanner: BluetoothLeScanner? = null
+    private var isBleScanning = false
+
+    private val probeCandidates = ConcurrentHashMap<String, DiscoveredDeviceItem>()
     private val probedAddresses = ConcurrentHashMap.newKeySet<String>()
+    private val bleMatchedAddresses = ConcurrentHashMap.newKeySet<String>()
+    private val sdpMatchedAddresses = ConcurrentHashMap.newKeySet<String>()
+    private val sdpRequestedAddresses = ConcurrentHashMap.newKeySet<String>()
     private val isConnectingGuard = AtomicBoolean(false)
     private val discoveryFinishedFlag = AtomicBoolean(false)
+    @Volatile
+    private var pendingConnectAddress: String? = null
 
     private var receiverRegistered = false
     private var stateReceiverRegistered = false
@@ -151,14 +204,66 @@ class BluetoothClassicManager(
     @Volatile
     private var lastPermissionErrorText: String? = null
 
+    private val bleAdvertiseCallback = object : AdvertiseCallback() {
+        override fun onStartSuccess(settingsInEffect: AdvertiseSettings?) {
+            Log.d(TAG, "BLE advertising started successfully for HOKM ROYALE room")
+            _isBleAdvertising.value = true
+            _bleStatusMessage.value = null
+            if (isHostMode && isRoomActive && _connectedClientCount.value == 0 && !_discoverableRejected.value) {
+                _statusDetail.value = "اتاق فعال و قابل کشف است (کلاسیک + BLE) — منتظر بازیکن..."
+            }
+        }
+
+        override fun onStartFailure(errorCode: Int) {
+            Log.w(TAG, "BLE advertising failed with errorCode=$errorCode")
+            _isBleAdvertising.value = false
+            _bleStatusMessage.value = "پخش BLE در این دستگاه فعال نشد (کد $errorCode) — از جست‌وجوی کلاسیک استفاده می‌شود."
+        }
+    }
+
+    private val bleScanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, result: ScanResult?) {
+            val res = result ?: return
+            handleBleScanResult(res)
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>?) {
+            results?.forEach { handleBleScanResult(it) }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            Log.w(TAG, "BLE scan failed with errorCode=$errorCode")
+            isBleScanning = false
+            _bleStatusMessage.value = "اسکن BLE در این دستگاه با خطا مواجه شد (کد $errorCode) — جست‌وجوی کلاسیک ادامه دارد."
+        }
+    }
+
     private val stateChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
-            if (intent?.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
-                val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
-                when (state) {
-                    BluetoothAdapter.STATE_ON -> _isBluetoothEnabledState.value = true
-                    BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
-                        _isBluetoothEnabledState.value = false
+            when (intent?.action) {
+                BluetoothAdapter.ACTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                    Log.d(TAG, "ACTION_STATE_CHANGED -> $state")
+                    when (state) {
+                        BluetoothAdapter.STATE_ON -> {
+                            _isBluetoothEnabledState.value = true
+                            _isDiscoverable.value = isAdapterDiscoverable()
+                            _isBleSupported.value = checkBleAdvertiseOrScanSupport()
+                        }
+                        BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
+                            _isBluetoothEnabledState.value = false
+                            _isDiscoverable.value = false
+                            _isBleAdvertising.value = false
+                        }
+                    }
+                }
+                BluetoothAdapter.ACTION_SCAN_MODE_CHANGED -> {
+                    val scanMode = intent.getIntExtra(BluetoothAdapter.EXTRA_SCAN_MODE, BluetoothAdapter.SCAN_MODE_NONE)
+                    val discoverable = scanMode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE
+                    Log.d(TAG, "ACTION_SCAN_MODE_CHANGED -> mode=$scanMode discoverable=$discoverable")
+                    _isDiscoverable.value = discoverable
+                    if (discoverable) {
+                        _discoverableRejected.value = false
                     }
                 }
             }
@@ -173,49 +278,108 @@ class BluetoothClassicManager(
                         reportMissingPermissions(BluetoothPermissionHelper.missingLobbyPermissions(context))
                         return
                     }
-                    val device: BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                    }
-                    if (device != null) {
-                        try {
-                            @SuppressLint("MissingPermission")
-                            val address = device.address
-                            if (address.isNullOrBlank()) return
-                            @SuppressLint("MissingPermission")
-                            val displayName = device.name?.takeIf { it.isNotBlank() } ?: "دستگاه بلوتوثی"
-                            @SuppressLint("MissingPermission")
-                            val bonded = device.bondState == BluetoothDevice.BOND_BONDED
-                            val item = DiscoveredDeviceItem(displayName, address, bonded)
-                            addOrUpdateDevice(item)
-                            enqueueProbeCandidate(item)
-                            if (_status.value == BtConnectionStatus.SEARCHING && _discoveredRooms.value.isNotEmpty()) {
-                                _status.value = BtConnectionStatus.DEVICE_FOUND
-                                _statusDetail.value = "${_discoveredRooms.value.size} اتاق بازی پیدا شد"
+                    val device = extractBluetoothDevice(intent) ?: return
+                    try {
+                        @SuppressLint("MissingPermission")
+                        val address = device.address
+                        if (address.isNullOrBlank()) return
+                        @SuppressLint("MissingPermission")
+                        val rawName = device.name
+                        val displayName = rawName?.takeIf { it.isNotBlank() } ?: "دستگاه بلوتوثی"
+                        @SuppressLint("MissingPermission")
+                        val bonded = device.bondState == BluetoothDevice.BOND_BONDED
+                        Log.d(TAG, "ACTION_FOUND name='$displayName' addr=$address bonded=$bonded")
+
+                        val item = DiscoveredDeviceItem(displayName, address, bonded)
+                        addOrUpdateDevice(item)
+                        registerCandidate(item)
+
+                        // Check cached SDP UUIDs immediately (if available)
+                        @SuppressLint("MissingPermission")
+                        val cachedUuids = device.uuids?.map { it.uuid }.orEmpty()
+                        if (SERVICE_UUID in cachedUuids || INFO_PROBE_UUID in cachedUuids) {
+                            Log.d(TAG, "SDP cached UUID MATCH for $address ($displayName)")
+                            sdpMatchedAddresses.add(address)
+                        } else if (!bonded && sdpRequestedAddresses.add(address)) {
+                            // Request SDP record asynchronously without blocking inquiry
+                            runCatching {
+                                @SuppressLint("MissingPermission")
+                                val fetched = device.fetchUuidsWithSdp()
+                                Log.d(TAG, "fetchUuidsWithSdp($address) -> $fetched")
                             }
-                        } catch (sec: SecurityException) {
-                            reportSecurityException(sec)
                         }
-                    }
-                }
-                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
-                    discoveryFinishedFlag.set(true)
-                    if (!isHostMode && !isConnectingGuard.get()) {
-                        if (probeQueue.isNotEmpty()) {
-                            _status.value = BtConnectionStatus.SEARCHING
-                            _statusDetail.value = "در حال بررسی اتاق‌های بازی اطراف..."
-                            startProbeWorkerIfNeeded()
-                        } else if (_status.value == BtConnectionStatus.SEARCHING && !_isProbingRooms.value) {
+
+                        if (!isHostMode && !isConnectingGuard.get() && _status.value == BtConnectionStatus.SEARCHING) {
                             if (_discoveredRooms.value.isNotEmpty()) {
-                                _status.value = BtConnectionStatus.DEVICE_FOUND
+                                _status.value = BtConnectionStatus.ROOM_FOUND
                                 _statusDetail.value = "${_discoveredRooms.value.size} اتاق بازی پیدا شد"
                             } else {
-                                _status.value = BtConnectionStatus.IDLE
-                                _statusDetail.value = "اتاق بازی فعالی پیدا نشد — دوباره جستجو کنید"
+                                _statusDetail.value = "دستگاه پیدا شد (${_discoveredDeviceCount.value}) — در حال جست‌وجوی اتاق‌ها..."
                             }
                         }
+                    } catch (sec: SecurityException) {
+                        Log.e(TAG, "ACTION_FOUND SecurityException", sec)
+                        reportSecurityException(sec)
+                    }
+                }
+
+                BluetoothDevice.ACTION_UUID -> {
+                    val device = extractBluetoothDevice(intent) ?: return
+                    if (!BluetoothPermissionHelper.hasConnectPermission(context)) return
+                    try {
+                        @SuppressLint("MissingPermission")
+                        val address = device.address ?: return
+                        val uuids = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            intent.getParcelableArrayExtra(BluetoothDevice.EXTRA_UUID, ParcelUuid::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableArrayExtra(BluetoothDevice.EXTRA_UUID)
+                        }?.mapNotNull { (it as? ParcelUuid)?.uuid }.orEmpty()
+                        if (SERVICE_UUID in uuids || INFO_PROBE_UUID in uuids) {
+                            Log.d(TAG, "ACTION_UUID MATCH HOKM ROYALE on $address")
+                            sdpMatchedAddresses.add(address)
+                            if (!isHostMode && !isConnectingGuard.get() && _discoveredRooms.value.isEmpty()) {
+                                _status.value = BtConnectionStatus.CHECKING_SERVICE
+                                _statusDetail.value = "سرویس بازی شناسایی شد — در حال دریافت نام اتاق..."
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // Ignore SDP parse errors on non-game devices
+                    }
+                }
+
+                BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                    val device = extractBluetoothDevice(intent) ?: return
+                    if (!BluetoothPermissionHelper.hasConnectPermission(context)) return
+                    try {
+                        @SuppressLint("MissingPermission")
+                        val addr = device.address ?: return
+                        val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
+                        Log.d(TAG, "ACTION_BOND_STATE_CHANGED addr=$addr bondState=$bondState")
+                        if (isConnectingGuard.get() && addr == pendingConnectAddress) {
+                            when (bondState) {
+                                BluetoothDevice.BOND_BONDING -> {
+                                    _status.value = BtConnectionStatus.WAITING_CONFIRMATION
+                                    _statusDetail.value = "در انتظار تأیید جفت‌سازی در سیستم‌عامل اندروید..."
+                                }
+                                BluetoothDevice.BOND_BONDED -> {
+                                    _status.value = BtConnectionStatus.CONNECTING
+                                    _statusDetail.value = "جفت‌سازی انجام شد — در حال اتصال به میزبان..."
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        // Non-fatal
+                    }
+                }
+
+                BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                    Log.d(TAG, "ACTION_DISCOVERY_FINISHED devices=${_discoveredDeviceCount.value} bleMatches=${bleMatchedAddresses.size} sdpMatches=${sdpMatchedAddresses.size}")
+                    discoveryFinishedFlag.set(true)
+                    discoveryWatchdogJob?.cancel()
+                    if (!isHostMode && !isConnectingGuard.get()) {
+                        stopBleScan()
+                        startProbeWorkerIfNeeded()
                     }
                 }
             }
@@ -225,6 +389,23 @@ class BluetoothClassicManager(
     init {
         registerStateReceiverIfNeeded()
         _isBluetoothEnabledState.value = isBluetoothEnabled()
+        _isDiscoverable.value = isAdapterDiscoverable()
+        _isBleSupported.value = checkBleAdvertiseOrScanSupport()
+        Log.d(TAG, "init btSupported=${isBluetoothSupported()} enabled=${_isBluetoothEnabledState.value} bleSupported=${_isBleSupported.value}")
+    }
+
+    private fun extractBluetoothDevice(intent: Intent): BluetoothDevice? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+        }
+    }
+
+    private fun checkBleAdvertiseOrScanSupport(): Boolean {
+        val bt = adapter ?: return false
+        return runCatching { bt.bluetoothLeScanner != null || bt.bluetoothLeAdvertiser != null }.getOrDefault(false)
     }
 
     fun isBluetoothSupported(): Boolean = adapter != null
@@ -236,6 +417,21 @@ class BluetoothClassicManager(
     fun hasAdvertisePermission(): Boolean = BluetoothPermissionHelper.hasAdvertisePermission(context)
 
     fun hasAllLobbyPermissions(): Boolean = BluetoothPermissionHelper.hasAllLobbyPermissions(context)
+
+    /**
+     * Checks live adapter scanMode to verify whether other phones can actually see this Host.
+     */
+    fun isAdapterDiscoverable(): Boolean {
+        val bt = adapter ?: return false
+        if (!BluetoothPermissionHelper.hasBluetoothStatePermission(context)) return false
+        return try {
+            @SuppressLint("MissingPermission")
+            val mode = bt.scanMode
+            mode == BluetoothAdapter.SCAN_MODE_CONNECTABLE_DISCOVERABLE
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     fun refreshState() {
         val prevSecurityErr = lastErrorWasSecurityException
@@ -267,6 +463,8 @@ class BluetoothClassicManager(
             }
         }
         _isBluetoothEnabledState.value = enabledNow
+        _isDiscoverable.value = if (enabledNow) isAdapterDiscoverable() else false
+        _isBleSupported.value = if (enabledNow) checkBleAdvertiseOrScanSupport() else false
 
         if (!freshSecurityErr && !prevSecurityErr && BluetoothPermissionHelper.hasAllLobbyPermissions(context)) {
             val staleText = lastPermissionErrorText
@@ -292,10 +490,12 @@ class BluetoothClassicManager(
 
     private fun reportMissingPermissions(missing: List<String>) {
         val message = BluetoothPermissionHelper.describeMissingPermissionsPersian(missing)
+        Log.w(TAG, "Missing permissions: $missing")
         lastErrorWasSecurityException = false
         lastPermissionErrorText = message
         _permissionDeniedMessage.value = message
         if (_status.value != BtConnectionStatus.CONNECTED && _status.value != BtConnectionStatus.IN_GAME) {
+            _status.value = BtConnectionStatus.CHECKING_PERMISSIONS
             _statusDetail.value = message
         }
     }
@@ -303,15 +503,13 @@ class BluetoothClassicManager(
     private fun reportSecurityException(err: Throwable) {
         val missing = BluetoothPermissionHelper.missingLobbyPermissions(context)
         val message = BluetoothPermissionHelper.describeSecurityExceptionPersian(err, missing)
+        Log.e(TAG, "Bluetooth SecurityException: ${err.message}", err)
         lastErrorWasSecurityException = true
         lastPermissionErrorText = message
         _permissionDeniedMessage.value = message
         if (_status.value != BtConnectionStatus.CONNECTED && _status.value != BtConnectionStatus.IN_GAME) {
+            _status.value = BtConnectionStatus.SEARCH_FAILED
             _statusDetail.value = message
-        }
-        // Keep status honest without crashing or abruptly killing an existing match session
-        if (_status.value == BtConnectionStatus.SEARCHING || _status.value == BtConnectionStatus.CONNECTING) {
-            _status.value = BtConnectionStatus.IDLE
         }
     }
 
@@ -403,14 +601,15 @@ class BluetoothClassicManager(
     fun connectedClientIds(): Set<String> = hostClients.keys.toSet()
 
     /**
-     * HOST: Opens an RFCOMM listening server socket pool accepting up to [maxClients] simultaneous phones
-     * (1 for 2P+2AI, 3 for 4P real multiplayer), and answering lightweight `ROOM_INFO_REQUEST` probes
-     * without consuming player seats.
+     * HOST: Opens BOTH secure gameplay RFCOMM server socket ([SERVICE_UUID]) AND insecure
+     * metadata-probe/fallback RFCOMM server socket ([INFO_PROBE_UUID]), and starts BLE
+     * advertising so nearby unpaired phones can discover the room immediately.
      */
     fun startHostRoom(
         maxClients: Int = 1,
         roomInfoProvider: (() -> RoomInfoSnapshot?)? = null
     ): Boolean {
+        _status.value = BtConnectionStatus.CHECKING_PERMISSIONS
         val bt = adapter
         if (bt == null) {
             _status.value = BtConnectionStatus.DISCONNECTED
@@ -421,6 +620,7 @@ class BluetoothClassicManager(
             reportMissingPermissions(BluetoothPermissionHelper.missingLobbyPermissions(context))
             return false
         }
+        _status.value = BtConnectionStatus.PREPARING_BLUETOOTH
         if (!isBluetoothEnabled()) {
             _status.value = BtConnectionStatus.DISCONNECTED
             _statusDetail.value = "بلوتوث خاموش است — لطفاً آن را فعال کنید"
@@ -429,28 +629,155 @@ class BluetoothClassicManager(
 
         clearPermissionError()
         closeSocketsOnly()
+        stopBleAdvertising()
+        stopBleScan()
         maxRemoteClients = maxClients.coerceIn(1, 3)
         hostRoomInfoProvider = roomInfoProvider
         isHostMode = true
         isRoomActive = true
+        _discoverableRejected.value = false
         seqCounter.set(0L)
         currentRole = "HOST"
         _connectedClientCount.value = 0
-        _status.value = BtConnectionStatus.WAITING_START
-        _statusDetail.value = "اتاق ساخته شد — منتظر اتصال ${maxRemoteClients} بازیکن دیگر..."
 
+        Log.d(TAG, "Starting Host room: maxClients=$maxRemoteClients uuid=$SERVICE_UUID probeUuid=$INFO_PROBE_UUID")
         startHostAcceptLoop()
+        startHostInsecureAcceptLoop()
         startHostHeartbeatLoop()
+        startBleAdvertising()
+
+        val discoverableNow = isAdapterDiscoverable()
+        _isDiscoverable.value = discoverableNow
+        _status.value = BtConnectionStatus.WAITING_START
+        _statusDetail.value = if (discoverableNow || _isBleAdvertising.value) {
+            "اتاق ساخته شد — منتظر اتصال ${maxRemoteClients} بازیکن دیگر..."
+        } else {
+            "در انتظار تأیید قابل‌شناسایی شدن گوشی برای دیده شدن اتاق..."
+        }
         return true
+    }
+
+    /**
+     * Handles the result of `BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE`.
+     * Never silently pretends the room is discoverable if the user rejected the request.
+     */
+    fun onDiscoverableResult(approved: Boolean, durationSec: Int) {
+        Log.d(TAG, "onDiscoverableResult approved=$approved durationSec=$durationSec scanModeDiscoverable=${isAdapterDiscoverable()}")
+        if (approved) {
+            _discoverableRejected.value = false
+            _isDiscoverable.value = isAdapterDiscoverable() || durationSec > 0
+            refreshHostBeacon()
+            if (isHostMode && isRoomActive && _connectedClientCount.value < maxRemoteClients) {
+                _status.value = BtConnectionStatus.WAITING_START
+                _statusDetail.value = if (_isBleAdvertising.value) {
+                    "اتاق فعال و قابل کشف است (کلاسیک + BLE، تا $durationSec ثانیه)"
+                } else {
+                    "اتاق فعال و قابل شناسایی است (تا $durationSec ثانیه) — منتظر بازیکن..."
+                }
+            }
+        } else {
+            _discoverableRejected.value = true
+            _isDiscoverable.value = isAdapterDiscoverable()
+            if (isHostMode && isRoomActive) {
+                _statusDetail.value = if (_isBleAdvertising.value) {
+                    "قابل‌شناسایی شدن کلاسیک رد شد؛ تنها دستگاه‌های دارای BLE ممکن است اتاق را ببینند."
+                } else {
+                    "درخواست قابل‌شناسایی شدن رد شد! اتاق در حال حاضر توسط سایر گوشی‌ها قابل پیدا شدن نیست."
+                }
+            }
+        }
     }
 
     fun updateHostRoomInfoProvider(provider: (() -> RoomInfoSnapshot?)?) {
         hostRoomInfoProvider = provider
     }
 
+    fun refreshHostBeacon() {
+        if (!isHostMode || !isRoomActive) return
+        startBleAdvertising()
+    }
+
     /**
-     * Ensures the Host server socket is accepting whenever a room has fewer than [maxRemoteClients]
-     * connected sockets (used both in the lobby and for mid-match player reconnects).
+     * Starts / refreshes legacy-safe BLE Advertising (21B primary UUID + 13B manufacturer payload).
+     */
+    private fun startBleAdvertising() {
+        val bt = adapter ?: return
+        if (!BluetoothPermissionHelper.hasAdvertisePermission(context)) {
+            Log.w(TAG, "Skipping BLE advertising — BLUETOOTH_ADVERTISE missing")
+            _isBleAdvertising.value = false
+            return
+        }
+        val advertiser = try {
+            @SuppressLint("MissingPermission")
+            bt.bluetoothLeAdvertiser
+        } catch (err: Throwable) {
+            Log.w(TAG, "bluetoothLeAdvertiser unavailable: ${err.message}")
+            null
+        }
+        if (advertiser == null) {
+            _isBleSupported.value = false
+            _isBleAdvertising.value = false
+            _bleStatusMessage.value = "این گوشی از پخش BLE پشتیبانی نمی‌کند — کشف کلاسیک فعال است."
+            Log.w(TAG, "BLE advertising unsupported on this device")
+            return
+        }
+
+        val info = hostRoomInfoProvider?.invoke() ?: return
+        val beaconBytes = BleRoomBeacon.encodePayload(info)
+        Log.d(
+            TAG,
+            "Starting BLE advertise roomId=${info.roomId} primary=${BleRoomBeacon.primaryAdvertiseByteCount()}B scanResp=${BleRoomBeacon.scanResponseByteCount(beaconBytes)}B count=${info.playerCount}/${info.capacity} hands=${info.targetMatchPoints}"
+        )
+
+        stopBleAdvertising()
+        bleAdvertiser = advertiser
+
+        val settings = AdvertiseSettings.Builder()
+            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
+            .setConnectable(false)
+            .setTimeout(0)
+            .build()
+
+        val advertiseData = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+            .addServiceUuid(ParcelUuid(SERVICE_UUID))
+            .build()
+
+        val scanResponse = AdvertiseData.Builder()
+            .setIncludeDeviceName(false)
+            .setIncludeTxPowerLevel(false)
+            .addManufacturerData(BleRoomBeacon.MANUFACTURER_ID_MLD_TECH, beaconBytes)
+            .build()
+
+        try {
+            @SuppressLint("MissingPermission")
+            advertiser.startAdvertising(settings, advertiseData, scanResponse, bleAdvertiseCallback)
+        } catch (sec: SecurityException) {
+            Log.e(TAG, "BLE startAdvertising SecurityException", sec)
+            _isBleAdvertising.value = false
+        } catch (err: Throwable) {
+            Log.w(TAG, "BLE startAdvertising failed: ${err.message}", err)
+            _isBleAdvertising.value = false
+            _bleStatusMessage.value = "پخش BLE شروع نشد: ${err.localizedMessage ?: "نامشخص"}"
+        }
+    }
+
+    private fun stopBleAdvertising() {
+        val adv = bleAdvertiser ?: return
+        bleAdvertiser = null
+        _isBleAdvertising.value = false
+        if (!BluetoothPermissionHelper.hasAdvertisePermission(context)) return
+        runCatching {
+            @SuppressLint("MissingPermission")
+            adv.stopAdvertising(bleAdvertiseCallback)
+            Log.d(TAG, "BLE advertising stopped")
+        }
+    }
+
+    /**
+     * Ensures BOTH Host RFCOMM server sockets are accepting whenever the room is active.
      */
     fun resumeHostAcceptingIfNeeded() {
         if (!isHostMode || !isRoomActive) return
@@ -458,8 +785,8 @@ class BluetoothClassicManager(
             reportMissingPermissions(BluetoothPermissionHelper.missingLobbyPermissions(context))
             return
         }
-        if (acceptJob?.isActive == true) return
-        startHostAcceptLoop()
+        if (acceptJob?.isActive != true) startHostAcceptLoop()
+        if (insecureAcceptJob?.isActive != true) startHostInsecureAcceptLoop()
     }
 
     private fun startHostAcceptLoop() {
@@ -476,6 +803,7 @@ class BluetoothClassicManager(
                     @SuppressLint("MissingPermission")
                     val created = bt.listenUsingRfcommWithServiceRecord(SERVICE_NAME, SERVICE_UUID)
                     serverSocket = created
+                    Log.d(TAG, "Secure BluetoothServerSocket CREATED for $SERVICE_NAME / $SERVICE_UUID")
                 }
                 while (isActive && isRoomActive) {
                     val socket = try {
@@ -483,42 +811,79 @@ class BluetoothClassicManager(
                     } catch (sec: SecurityException) {
                         reportSecurityException(sec)
                         break
-                    } catch (_: Throwable) {
+                    } catch (err: Throwable) {
+                        Log.w(TAG, "Secure serverSocket.accept() ended: ${err.message}")
                         null
                     } ?: break
-
-                    val address = try {
-                        @SuppressLint("MissingPermission")
-                        val addr = socket.remoteDevice?.address
-                        addr?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
-                    } catch (sec: SecurityException) {
-                        reportSecurityException(sec)
-                        UUID.randomUUID().toString()
-                    }
-                    val remoteName = try {
-                        @SuppressLint("MissingPermission")
-                        val name = socket.remoteDevice?.name
-                        name?.takeIf { it.isNotBlank() } ?: "بازیکن بلوتوثی"
-                    } catch (_: SecurityException) {
-                        "بازیکن بلوتوثی"
-                    }
-
-                    // Inspect the first frame in a short worker coroutine so ROOM_INFO_REQUEST probes
-                    // never consume player seats or disturb active connections.
-                    scope.launch {
-                        handleIncomingAcceptedSocket(address, remoteName, socket)
-                    }
+                    dispatchAcceptedSocket(socket, "SECURE")
                 }
             } catch (sec: SecurityException) {
                 reportSecurityException(sec)
             } catch (err: Throwable) {
+                Log.e(TAG, "Secure serverSocket creation/listen FAILED: ${err.javaClass.simpleName}: ${err.message}", err)
                 if (BluetoothPermissionHelper.isPermissionSecurityError(err)) {
                     reportSecurityException(err)
-                } else if (isActive && isRoomActive && hostClients.isEmpty()) {
+                } else if (isActive && isRoomActive && hostClients.isEmpty() && insecureServerSocket == null) {
                     _status.value = BtConnectionStatus.DISCONNECTED
-                    _statusDetail.value = "خطا در انتظار اتصال: ${err.localizedMessage ?: "نامشخص"}"
+                    _statusDetail.value = "خطا در ایجاد سرویس بلوتوث: ${err.localizedMessage ?: "نامشخص"}"
                 }
             }
+        }
+    }
+
+    /**
+     * Dedicated INSECURE RFCOMM server socket answering `ROOM_INFO_REQUEST` probes without
+     * triggering pairing dialogs on non-bonded phones, and accepting fallback gameplay sockets.
+     */
+    private fun startHostInsecureAcceptLoop() {
+        val bt = adapter ?: return
+        if (!BluetoothPermissionHelper.hasConnectPermission(context)) return
+        insecureAcceptJob?.cancel()
+        insecureAcceptJob = scope.launch {
+            try {
+                if (insecureServerSocket == null) {
+                    @SuppressLint("MissingPermission")
+                    val created = bt.listenUsingInsecureRfcommWithServiceRecord(INFO_PROBE_SERVICE_NAME, INFO_PROBE_UUID)
+                    insecureServerSocket = created
+                    Log.d(TAG, "Insecure BluetoothServerSocket CREATED for $INFO_PROBE_SERVICE_NAME / $INFO_PROBE_UUID")
+                }
+                while (isActive && isRoomActive) {
+                    val socket = try {
+                        insecureServerSocket?.accept()
+                    } catch (sec: SecurityException) {
+                        Log.e(TAG, "Insecure accept SecurityException", sec)
+                        break
+                    } catch (err: Throwable) {
+                        Log.w(TAG, "Insecure serverSocket.accept() ended: ${err.message}")
+                        null
+                    } ?: break
+                    dispatchAcceptedSocket(socket, "INSECURE")
+                }
+            } catch (err: Throwable) {
+                Log.w(TAG, "Insecure serverSocket listen failed: ${err.javaClass.simpleName}: ${err.message}")
+            }
+        }
+    }
+
+    private fun dispatchAcceptedSocket(socket: BluetoothSocket, channel: String) {
+        val address = try {
+            @SuppressLint("MissingPermission")
+            val addr = socket.remoteDevice?.address
+            addr?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+        } catch (sec: SecurityException) {
+            reportSecurityException(sec)
+            UUID.randomUUID().toString()
+        }
+        val remoteName = try {
+            @SuppressLint("MissingPermission")
+            val name = socket.remoteDevice?.name
+            name?.takeIf { it.isNotBlank() } ?: "بازیکن بلوتوثی"
+        } catch (_: SecurityException) {
+            "بازیکن بلوتوثی"
+        }
+        Log.d(TAG, "Accepted $channel socket from '$remoteName' ($address)")
+        scope.launch {
+            handleIncomingAcceptedSocket(address, remoteName, socket)
         }
     }
 
@@ -541,7 +906,7 @@ class BluetoothClassicManager(
         }
 
         val watchdog = scope.launch {
-            delay(2500L)
+            delay(3000L)
             runCatching { socket.close() }
         }
         val firstLine = try {
@@ -564,6 +929,7 @@ class BluetoothClassicManager(
 
         if (firstEnv.type == BtMessageType.ROOM_INFO_REQUEST) {
             val info = hostRoomInfoProvider?.invoke()
+            Log.d(TAG, "Answering ROOM_INFO_REQUEST for $address with room='${info?.roomName}'")
             if (info != null) {
                 val reply = BtEnvelope(
                     seq = seqCounter.incrementAndGet(),
@@ -577,7 +943,7 @@ class BluetoothClassicManager(
                     writer.flush()
                 }
             }
-            delay(120L)
+            delay(160L)
             runCatching { writer.close() }
             runCatching { socket.close() }
             return
@@ -638,7 +1004,7 @@ class BluetoothClassicManager(
         _peerDeviceName.value = remoteName
         if (_status.value != BtConnectionStatus.IN_GAME) {
             _status.value = if (hostClients.size >= maxRemoteClients) BtConnectionStatus.CONNECTED else BtConnectionStatus.WAITING_START
-            _statusDetail.value = "متصل شد: ${hostClients.size}/$maxRemoteClients دستگاه"
+            _statusDetail.value = "اتصال موفق: ${hostClients.size}/$maxRemoteClients دستگاه"
         }
 
         _clientEvents.tryEmit(BtClientEvent.Connected(clientId, remoteName, isReconnect))
@@ -719,19 +1085,23 @@ class BluetoothClassicManager(
             _statusDetail.value = reason
         }
         _clientEvents.tryEmit(BtClientEvent.Disconnected(clientId, removed.deviceName, reason))
-        // Keep server socket ready so the dropped phone can reconnect immediately
         resumeHostAcceptingIfNeeded()
+        refreshHostBeacon()
     }
 
     /**
-     * GUEST: Runs real Bluetooth Classic discovery (`ACTION_FOUND`) and probes both newly discovered
-     * devices and bonded devices over RFCOMM (`ROOM_INFO_REQUEST` / `ROOM_INFO_RESPONSE`) so only
-     * genuine HOKM ROYALE game rooms appear with their real room name, host, player count, and status.
+     * GUEST: Runs BOTH:
+     * 1. Full ~12s Bluetooth Classic Discovery (`ACTION_FOUND` + `ACTION_UUID` SDP)
+     * 2. Parallel BLE Scan for HOKM ROYALE beacons (`SERVICE_UUID` + manufacturer ID `0x4D4C`)
+     * Then probes discovered devices (BLE/SDP hits FIRST!) over insecure [INFO_PROBE_UUID]
+     * to fetch the Host's exact real `roomName`, `hostName`, `roomId`, player count, and target hands.
      */
     fun startDiscovery(): Boolean {
+        _status.value = BtConnectionStatus.CHECKING_PERMISSIONS
+        _statusDetail.value = BtConnectionStatus.CHECKING_PERMISSIONS.persianLabel
         val bt = adapter
         if (bt == null) {
-            _status.value = BtConnectionStatus.DISCONNECTED
+            _status.value = BtConnectionStatus.SEARCH_FAILED
             _statusDetail.value = "این دستگاه از بلوتوث پشتیبانی نمی‌کند"
             return false
         }
@@ -741,14 +1111,18 @@ class BluetoothClassicManager(
             reportMissingPermissions(BluetoothPermissionHelper.missingLobbyPermissions(context))
             return false
         }
+        _status.value = BtConnectionStatus.PREPARING_BLUETOOTH
+        _statusDetail.value = BtConnectionStatus.PREPARING_BLUETOOTH.persianLabel
         if (!isBluetoothEnabled()) {
-            _status.value = BtConnectionStatus.DISCONNECTED
+            _status.value = BtConnectionStatus.SEARCH_FAILED
             _statusDetail.value = "بلوتوث خاموش است — لطفاً آن را فعال کنید"
             return false
         }
 
         clearPermissionError()
         cancelProbing()
+        stopBleAdvertising()
+        stopBleScan()
         isHostMode = false
         isRoomActive = false
         discoveryFinishedFlag.set(false)
@@ -757,14 +1131,16 @@ class BluetoothClassicManager(
 
         val bondedList = loadBondedDevices()
         _discoveredDevices.value = bondedList
+        _discoveredDeviceCount.value = bondedList.size
         _discoveredRooms.value = emptyList()
-        bondedList.forEach { enqueueProbeCandidate(it) }
+        bondedList.forEach { registerCandidate(it) }
 
         _status.value = BtConnectionStatus.SEARCHING
-        _statusDetail.value = "در حال جستجوی اتاق‌های فعال حکم رویال..."
+        _statusDetail.value = BtConnectionStatus.SEARCHING.persianLabel
 
-        // Start probing bonded candidates in parallel while scanning or right after short discovery window
-        val started = try {
+        val bleStarted = startBleScan()
+
+        val classicStarted = try {
             @SuppressLint("MissingPermission")
             val discovering = bt.isDiscovering
             if (discovering) {
@@ -772,34 +1148,172 @@ class BluetoothClassicManager(
                 bt.cancelDiscovery()
             }
             @SuppressLint("MissingPermission")
-            bt.startDiscovery()
+            val ok = bt.startDiscovery()
+            Log.d(TAG, "Classic startDiscovery() -> $ok (bleStarted=$bleStarted, bonded=${bondedList.size})")
+            ok
         } catch (sec: SecurityException) {
+            Log.e(TAG, "startDiscovery SecurityException", sec)
             reportSecurityException(sec)
             false
         } catch (err: Throwable) {
+            Log.w(TAG, "startDiscovery failed: ${err.message}", err)
             if (BluetoothPermissionHelper.isPermissionSecurityError(err)) {
                 reportSecurityException(err)
             }
             false
         }
 
-        // Schedule room probing after a brief discovery burst so ACTION_FOUND collects nearby hosts
-        // before cancelling discovery to open RFCOMM probe sockets cleanly.
-        probeJob = scope.launch {
-            if (started) {
-                delay(4200L)
-                cancelDiscoverySafely(bt)
-            }
-            drainProbeQueue()
+        if (!classicStarted && !bleStarted && bondedList.isEmpty()) {
+            _status.value = BtConnectionStatus.SEARCH_FAILED
+            _statusDetail.value = "شروع جست‌وجوی بلوتوث ناموفق بود — دوباره تلاش کنید"
+            return false
         }
 
-        return started || bondedList.isNotEmpty()
+        // Wait for the FULL Android Classic inquiry window (ACTION_DISCOVERY_FINISHED or 12.5s watchdog)
+        // so nearby unpaired phones have plenty of time to respond to inquiry scan!
+        discoveryWatchdogJob?.cancel()
+        discoveryWatchdogJob = scope.launch {
+            delay(CLASSIC_DISCOVERY_TIMEOUT_MS)
+            if (!discoveryFinishedFlag.get() && !isHostMode && !isConnectingGuard.get()) {
+                Log.d(TAG, "Discovery watchdog fired after ${CLASSIC_DISCOVERY_TIMEOUT_MS}ms")
+                discoveryFinishedFlag.set(true)
+                cancelDiscoverySafely(bt)
+                stopBleScan()
+                startProbeWorkerIfNeeded()
+            }
+        }
+
+        if (!classicStarted) {
+            // If Classic discovery couldn't start (e.g. emulator/OEM throttle), still let BLE scan run briefly before probing
+            discoveryWatchdogJob?.cancel()
+            discoveryWatchdogJob = scope.launch {
+                delay(if (bleStarted) 4500L else 500L)
+                discoveryFinishedFlag.set(true)
+                stopBleScan()
+                startProbeWorkerIfNeeded()
+            }
+        }
+
+        return classicStarted || bleStarted || bondedList.isNotEmpty()
     }
 
-    private fun enqueueProbeCandidate(item: DiscoveredDeviceItem) {
+    private fun startBleScan(): Boolean {
+        val bt = adapter ?: return false
+        if (!BluetoothPermissionHelper.hasScanPermission(context)) return false
+        val scanner = try {
+            @SuppressLint("MissingPermission")
+            bt.bluetoothLeScanner
+        } catch (_: Throwable) {
+            null
+        }
+        if (scanner == null) {
+            _isBleSupported.value = false
+            _bleStatusMessage.value = "اسکن BLE در این دستگاه پشتیبانی نمی‌شود — جست‌وجوی کلاسیک فعال است."
+            Log.w(TAG, "BLE scanner unavailable on this device")
+            return false
+        }
+
+        val filters = listOf(
+            ScanFilter.Builder().setServiceUuid(ParcelUuid(SERVICE_UUID)).build(),
+            ScanFilter.Builder()
+                .setManufacturerData(
+                    BleRoomBeacon.MANUFACTURER_ID_MLD_TECH,
+                    byteArrayOf(BleRoomBeacon.PROTOCOL_VERSION)
+                )
+                .build()
+        )
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+
+        return try {
+            bleScanner = scanner
+            @SuppressLint("MissingPermission")
+            scanner.startScan(filters, settings, bleScanCallback)
+            isBleScanning = true
+            _bleStatusMessage.value = null
+            Log.d(TAG, "BLE scan started with UUID=$SERVICE_UUID & mfgId=0x4D4C")
+            true
+        } catch (sec: SecurityException) {
+            Log.e(TAG, "BLE startScan SecurityException", sec)
+            isBleScanning = false
+            false
+        } catch (err: Throwable) {
+            Log.w(TAG, "BLE startScan failed: ${err.message}")
+            isBleScanning = false
+            false
+        }
+    }
+
+    private fun stopBleScan() {
+        val scanner = bleScanner
+        if (scanner != null && isBleScanning && BluetoothPermissionHelper.hasScanPermission(context)) {
+            runCatching {
+                @SuppressLint("MissingPermission")
+                scanner.stopScan(bleScanCallback)
+                Log.d(TAG, "BLE scan stopped")
+            }
+        }
+        isBleScanning = false
+        bleScanner = null
+    }
+
+    private fun handleBleScanResult(result: ScanResult) {
+        if (isHostMode || isConnectingGuard.get()) return
+        if (!BluetoothPermissionHelper.hasConnectPermission(context)) return
+        val record = result.scanRecord ?: return
+        val mfgBytes = record.getManufacturerSpecificData(BleRoomBeacon.MANUFACTURER_ID_MLD_TECH) ?: return
+        val device = result.device ?: return
+        val address = try {
+            @SuppressLint("MissingPermission")
+            device.address
+        } catch (_: Throwable) {
+            null
+        } ?: return
+
+        val deviceName = try {
+            @SuppressLint("MissingPermission")
+            device.name?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        } ?: record.deviceName?.takeIf { it.isNotBlank() } ?: "میزبان حکم رویال"
+
+        val decoded = BleRoomBeacon.decodePayload(mfgBytes, address, deviceName) ?: return
+        val bonded = try {
+            @SuppressLint("MissingPermission")
+            device.bondState == BluetoothDevice.BOND_BONDED
+        } catch (_: Throwable) {
+            false
+        }
+
+        Log.d(
+            TAG,
+            "BLE BEACON MATCH addr=$address tag=${decoded.roomTagHex} count=${decoded.playerCount}/${decoded.capacity} hands=${decoded.targetMatchPoints} started=${decoded.isMatchStarted}"
+        )
+
+        bleMatchedAddresses.add(address)
+        val item = DiscoveredDeviceItem(deviceName, address, bonded)
+        addOrUpdateDevice(item)
+        registerCandidate(item)
+
+        // Show verified BLE beacon immediately while Classic discovery & RFCOMM metadata fetch run
+        val alreadyConfirmed = _discoveredRooms.value.any {
+            it.deviceAddress == address && !it.roomId.startsWith("ble_")
+        }
+        if (!alreadyConfirmed) {
+            addOrUpdateRoom(decoded.toPlaceholderRoomSnapshot(bonded))
+        }
+        if (_status.value == BtConnectionStatus.SEARCHING || _status.value == BtConnectionStatus.DEVICE_FOUND) {
+            _status.value = BtConnectionStatus.ROOM_FOUND
+            _statusDetail.value = "اتاق بازی پیدا شد — در حال دریافت نام دقیق..."
+        }
+    }
+
+    private fun registerCandidate(item: DiscoveredDeviceItem) {
         if (item.address.isBlank()) return
-        if (probedAddresses.add(item.address)) {
-            probeQueue.add(item)
+        val existing = probeCandidates[item.address]
+        if (existing == null || (existing.name == "دستگاه بلوتوثی" && item.name != "دستگاه بلوتوثی")) {
+            probeCandidates[item.address] = item
         }
     }
 
@@ -816,100 +1330,167 @@ class BluetoothClassicManager(
         if (isConnectingGuard.get() || isHostMode) return
 
         cancelDiscoverySafely(bt)
+        stopBleScan()
+
+        // Priority order:
+        // 1) BLE beacon-confirmed HOKM hosts
+        // 2) SDP UUID-confirmed HOKM hosts
+        // 3) Newly discovered unpaired devices
+        // 4) Previously bonded devices (last, so old earbuds never stall host discovery!)
+        val ordered = probeCandidates.values
+            .filter { it.address !in probedAddresses }
+            .sortedWith(
+                compareBy<DiscoveredDeviceItem> {
+                    when {
+                        it.address in bleMatchedAddresses -> 0
+                        it.address in sdpMatchedAddresses -> 1
+                        !it.isBonded -> 2
+                        else -> 3
+                    }
+                }
+            )
+
+        if (ordered.isEmpty()) {
+            finishDiscoveryStatus()
+            return
+        }
+
         _isProbingRooms.value = true
+        if (_discoveredRooms.value.isEmpty()) {
+            _status.value = BtConnectionStatus.CHECKING_SERVICE
+            _statusDetail.value = "در حال بررسی سرویس بازی روی ${ordered.size} دستگاه..."
+        }
+        Log.d(TAG, "Starting RFCOMM room probe for ${ordered.size} candidate(s)")
+
         try {
-            while (!isConnectingGuard.get() && !isHostMode) {
-                val candidate = probeQueue.poll() ?: break
+            for (candidate in ordered) {
+                if (isConnectingGuard.get() || isHostMode) break
+                if (!probedAddresses.add(candidate.address)) continue
                 val info = probeSingleDeviceForRoomInfo(bt, candidate)
                 if (info != null) {
+                    Log.d(TAG, "ROOM CONFIRMED: '${info.roomName}' host='${info.hostName}' ${info.playerCount}/${info.capacity} hands=${info.targetMatchPoints} addr=${info.deviceAddress}")
                     addOrUpdateRoom(info)
-                    if (_status.value == BtConnectionStatus.SEARCHING) {
-                        _status.value = BtConnectionStatus.DEVICE_FOUND
-                        _statusDetail.value = "${_discoveredRooms.value.size} اتاق بازی پیدا شد"
-                    }
+                    _status.value = BtConnectionStatus.ROOM_FOUND
+                    _statusDetail.value = "${_discoveredRooms.value.size} اتاق بازی پیدا شد"
                 }
             }
         } finally {
             _isProbingRooms.value = false
-            if (!isConnectingGuard.get() && !isHostMode && _status.value == BtConnectionStatus.SEARCHING) {
-                if (_discoveredRooms.value.isNotEmpty()) {
-                    _status.value = BtConnectionStatus.DEVICE_FOUND
-                    _statusDetail.value = "${_discoveredRooms.value.size} اتاق بازی پیدا شد"
-                } else if (discoveryFinishedFlag.get() || probeQueue.isEmpty()) {
-                    _status.value = BtConnectionStatus.IDLE
-                    _statusDetail.value = "اتاق بازی فعالی پیدا نشد — مطمئن شوید میزبان اتاق را ساخته است"
-                }
-            }
+            finishDiscoveryStatus()
+        }
+    }
+
+    private fun finishDiscoveryStatus() {
+        if (isConnectingGuard.get() || isHostMode) return
+        if (_discoveredRooms.value.isNotEmpty()) {
+            _status.value = BtConnectionStatus.ROOM_FOUND
+            _statusDetail.value = "${_discoveredRooms.value.size} اتاق بازی پیدا شد"
+        } else {
+            _status.value = BtConnectionStatus.SEARCH_FAILED
+            _statusDetail.value = BleRoomBeacon.NO_ROOMS_FOUND_PERSIAN
         }
     }
 
     /**
-     * Probes one device for the HOKM ROYALE RFCOMM service UUID using insecure socket first
-     * so non-game Bluetooth accessories never trigger unwanted pairing popups.
+     * Probes one device for HOKM ROYALE room metadata using the dedicated INSECURE [INFO_PROBE_UUID]
+     * first (matches Host's insecure server socket — zero pairing popups, zero security mismatch),
+     * then falls back to insecure [SERVICE_UUID] for backward compatibility.
      */
     private suspend fun probeSingleDeviceForRoomInfo(
         bt: BluetoothAdapter,
         candidate: DiscoveredDeviceItem
     ): RoomInfoSnapshot? {
         if (!BluetoothPermissionHelper.hasConnectPermission(context)) return null
-        var socket: BluetoothSocket? = null
-        val timeoutJob = scope.launch {
-            delay(2600L)
-            runCatching { socket?.close() }
-        }
-        return try {
-            cancelDiscoverySafely(bt)
-            @SuppressLint("MissingPermission")
-            val device = bt.getRemoteDevice(candidate.address)
-            @SuppressLint("MissingPermission")
-            val probeSocket = device.createInsecureRfcommSocketToServiceRecord(SERVICE_UUID)
-            socket = probeSocket
-            @SuppressLint("MissingPermission")
-            probeSocket.connect()
+        val probeUuids = listOf(INFO_PROBE_UUID, SERVICE_UUID)
+        for (uuid in probeUuids) {
+            var socket: BluetoothSocket? = null
+            val timeoutJob = scope.launch {
+                delay(PROBE_SOCKET_TIMEOUT_MS)
+                runCatching { socket?.close() }
+            }
+            val result = try {
+                cancelDiscoverySafely(bt)
+                @SuppressLint("MissingPermission")
+                val device = bt.getRemoteDevice(candidate.address)
+                @SuppressLint("MissingPermission")
+                val probeSocket = device.createInsecureRfcommSocketToServiceRecord(uuid)
+                socket = probeSocket
+                @SuppressLint("MissingPermission")
+                probeSocket.connect()
 
-            val writer = BufferedWriter(OutputStreamWriter(probeSocket.outputStream, Charsets.UTF_8))
-            val reader = BufferedReader(InputStreamReader(probeSocket.inputStream, Charsets.UTF_8))
-            val req = BtEnvelope(
-                seq = seqCounter.incrementAndGet(),
-                type = BtMessageType.ROOM_INFO_REQUEST,
-                senderRole = "PROBE"
-            )
-            writer.write(req.encode())
-            writer.newLine()
-            writer.flush()
+                val writer = BufferedWriter(OutputStreamWriter(probeSocket.outputStream, Charsets.UTF_8))
+                val reader = BufferedReader(InputStreamReader(probeSocket.inputStream, Charsets.UTF_8))
+                val req = BtEnvelope(
+                    seq = seqCounter.incrementAndGet(),
+                    type = BtMessageType.ROOM_INFO_REQUEST,
+                    senderRole = "PROBE"
+                )
+                writer.write(req.encode())
+                writer.newLine()
+                writer.flush()
 
-            val line = reader.readLine() ?: return null
-            val env = BtEnvelope.decode(line) ?: return null
-            if (env.type != BtMessageType.ROOM_INFO_RESPONSE) return null
-            RoomInfoSnapshot.fromPayload(
-                map = env.payload,
-                deviceAddress = candidate.address,
-                deviceName = candidate.name,
-                isBonded = candidate.isBonded
-            )
-        } catch (sec: SecurityException) {
-            reportSecurityException(sec)
-            null
-        } catch (_: Throwable) {
-            null
-        } finally {
-            timeoutJob.cancel()
-            runCatching { socket?.close() }
+                val line = reader.readLine()
+                val env = line?.let { BtEnvelope.decode(it) }
+                if (env != null && env.type == BtMessageType.ROOM_INFO_RESPONSE) {
+                    RoomInfoSnapshot.fromPayload(
+                        map = env.payload,
+                        deviceAddress = candidate.address,
+                        deviceName = candidate.name,
+                        isBonded = candidate.isBonded
+                    )
+                } else {
+                    Log.d(TAG, "Probe ${candidate.address} ($uuid): unexpected/empty reply")
+                    null
+                }
+            } catch (sec: SecurityException) {
+                Log.e(TAG, "Probe ${candidate.address} SecurityException", sec)
+                reportSecurityException(sec)
+                return null
+            } catch (err: Throwable) {
+                Log.d(TAG, "Probe ${candidate.address} (${candidate.name}) uuid=$uuid failed: ${err.javaClass.simpleName}: ${err.message}")
+                null
+            } finally {
+                timeoutJob.cancel()
+                runCatching { socket?.close() }
+            }
+            if (result != null) return result
         }
+        return null
     }
 
     private fun cancelProbing() {
+        discoveryWatchdogJob?.cancel()
+        discoveryWatchdogJob = null
         probeJob?.cancel()
         probeJob = null
-        probeQueue.clear()
+        probeCandidates.clear()
         probedAddresses.clear()
+        bleMatchedAddresses.clear()
+        sdpMatchedAddresses.clear()
+        sdpRequestedAddresses.clear()
         _isProbingRooms.value = false
     }
 
     private fun addOrUpdateRoom(room: RoomInfoSnapshot) {
         val current = _discoveredRooms.value.toMutableList()
-        val idx = current.indexOfFirst { it.deviceAddress == room.deviceAddress || (room.roomId.isNotBlank() && it.roomId == room.roomId) }
-        if (idx >= 0) current[idx] = room else current.add(room)
+        val roomTag = if (room.roomId.startsWith("ble_")) {
+            room.roomId.removePrefix("ble_")
+        } else {
+            BleRoomBeacon.bytesToHex(BleRoomBeacon.roomIdTagBytes(room.roomId))
+        }
+        val idx = current.indexOfFirst { existing ->
+            existing.deviceAddress == room.deviceAddress ||
+                (room.roomId.isNotBlank() && existing.roomId == room.roomId) ||
+                (existing.roomId.startsWith("ble_") && existing.roomId.removePrefix("ble_") == roomTag)
+        }
+        if (idx >= 0) {
+            val prev = current[idx]
+            // Never overwrite a full RFCOMM-confirmed room name with a BLE placeholder
+            if (!prev.roomId.startsWith("ble_") && room.roomId.startsWith("ble_")) return
+            current[idx] = room
+        } else {
+            current.add(room)
+        }
         _discoveredRooms.value = current
     }
 
@@ -928,7 +1509,9 @@ class BluetoothClassicManager(
 
     /**
      * GUEST: Connects to the selected Host Bluetooth device via RFCOMM socket.
-     * Always stops discovery before connecting and guards against duplicate connections.
+     * Always stops BLE scan & Classic discovery before connecting, handles standard OS pairing
+     * dialogs gracefully via `ACTION_BOND_STATE_CHANGED`, and falls back to the Host's dedicated
+     * insecure [INFO_PROBE_UUID] socket if secure RFCOMM fails on strict unpaired OEM stacks.
      */
     fun connectToDevice(address: String, displayName: String): Boolean {
         val bt = adapter
@@ -947,19 +1530,24 @@ class BluetoothClassicManager(
             return false
         }
         if (!isConnectingGuard.compareAndSet(false, true)) {
+            Log.d(TAG, "Ignoring duplicate connectToDevice while already connecting")
             return false
         }
 
         clearPermissionError()
         cancelProbing()
+        stopBleScan()
         closeSocketsOnly()
+        registerDiscoveryReceiverIfNeeded()
         isHostMode = false
         isRoomActive = true
         seqCounter.set(0L)
         currentRole = "GUEST"
         lastRemoteAddress = address
+        pendingConnectAddress = address
         _status.value = BtConnectionStatus.CONNECTING
-        _statusDetail.value = "در حال اتصال به $displayName..."
+        _statusDetail.value = "در حال اتصال به میزبان ($displayName)..."
+        Log.d(TAG, "connectToDevice addr=$address name='$displayName'")
 
         scope.launch {
             try {
@@ -967,39 +1555,64 @@ class BluetoothClassicManager(
                 @SuppressLint("MissingPermission")
                 val device = bt.getRemoteDevice(address)
                 @SuppressLint("MissingPermission")
-                val socket = device.createRfcommSocketToServiceRecord(SERVICE_UUID)
-                @SuppressLint("MissingPermission")
-                socket.connect()
-                attachGuestSocket(socket, displayName)
-            } catch (sec: SecurityException) {
-                reportSecurityException(sec)
-            } catch (primaryErr: Throwable) {
-                if (BluetoothPermissionHelper.isPermissionSecurityError(primaryErr)) {
-                    reportSecurityException(primaryErr)
-                    return@launch
-                }
-                val fallbackResult = try {
-                    @SuppressLint("MissingPermission")
-                    val device = bt.getRemoteDevice(address)
-                    @SuppressLint("MissingPermission")
-                    val fallbackSocket = device.createInsecureRfcommSocketToServiceRecord(SERVICE_UUID)
-                    @SuppressLint("MissingPermission")
-                    fallbackSocket.connect()
-                    attachGuestSocket(fallbackSocket, displayName)
-                    null
-                } catch (err: Throwable) {
-                    err
+                val bonded = device.bondState == BluetoothDevice.BOND_BONDED
+                if (!bonded) {
+                    Log.d(TAG, "Device $address not bonded yet — standard Android pairing may appear")
                 }
 
-                if (fallbackResult != null) {
-                    if (BluetoothPermissionHelper.isPermissionSecurityError(fallbackResult)) {
-                        reportSecurityException(fallbackResult)
+                // Attempt 1: Insecure dedicated game/probe socket first if unpaired (avoids blocked pairing on some OEMs),
+                // or secure primary SERVICE_UUID first if already bonded.
+                val attempts: List<Pair<UUID, Boolean>> = if (bonded) {
+                    listOf(SERVICE_UUID to true, INFO_PROBE_UUID to false)
+                } else {
+                    listOf(INFO_PROBE_UUID to false, SERVICE_UUID to true)
+                }
+
+                var connectedSocket: BluetoothSocket? = null
+                var lastErr: Throwable? = null
+                for ((uuid, isSecure) in attempts) {
+                    try {
+                        Log.d(TAG, "Trying RFCOMM connect addr=$address uuid=$uuid secure=$isSecure")
+                        @SuppressLint("MissingPermission")
+                        val candidateSocket = if (isSecure) {
+                            device.createRfcommSocketToServiceRecord(uuid)
+                        } else {
+                            device.createInsecureRfcommSocketToServiceRecord(uuid)
+                        }
+                        if (isSecure && !bonded) {
+                            _status.value = BtConnectionStatus.WAITING_CONFIRMATION
+                            _statusDetail.value = "در انتظار تأیید اتصال و جفت‌سازی اندروید..."
+                        }
+                        @SuppressLint("MissingPermission")
+                        candidateSocket.connect()
+                        connectedSocket = candidateSocket
+                        Log.d(TAG, "RFCOMM CONNECTED addr=$address uuid=$uuid secure=$isSecure")
+                        break
+                    } catch (sec: SecurityException) {
+                        reportSecurityException(sec)
+                        return@launch
+                    } catch (err: Throwable) {
+                        lastErr = err
+                        Log.w(TAG, "RFCOMM attempt failed uuid=$uuid secure=$isSecure: ${err.javaClass.simpleName}: ${err.message}")
+                        if (BluetoothPermissionHelper.isPermissionSecurityError(err)) {
+                            reportSecurityException(err)
+                            return@launch
+                        }
+                    }
+                }
+
+                if (connectedSocket != null) {
+                    attachGuestSocket(connectedSocket, displayName)
+                } else {
+                    _status.value = BtConnectionStatus.DISCONNECTED
+                    _statusDetail.value = if (lastErr != null) {
+                        "اتصال ناموفق — مطمئن شوید میزبان اتاق را ایجاد کرده و قابل شناسایی است (${lastErr.javaClass.simpleName})"
                     } else {
-                        _status.value = BtConnectionStatus.DISCONNECTED
-                        _statusDetail.value = "اتصال ناموفق — مطمئن شوید میزبان اتاق را ایجاد کرده است"
+                        "اتصال ناموفق — مطمئن شوید میزبان اتاق را ایجاد کرده است"
                     }
                 }
             } finally {
+                pendingConnectAddress = null
                 isConnectingGuard.set(false)
             }
         }
@@ -1086,6 +1699,7 @@ class BluetoothClassicManager(
         _connectedClientCount.value = 0
         _status.value = BtConnectionStatus.DISCONNECTED
         _statusDetail.value = reason
+        attemptReconnect(isHost = false)
     }
 
     /**
@@ -1139,11 +1753,9 @@ class BluetoothClassicManager(
     fun markInGame() {
         _status.value = BtConnectionStatus.IN_GAME
         _statusDetail.value = "بازی در حال اجرا"
+        refreshHostBeacon()
     }
 
-    /**
-     * Sends a targeted message to one specific remote client (used by Host for private hand projections).
-     */
     fun sendTo(clientId: String, type: BtMessageType, payload: Map<String, String> = emptyMap()): Boolean {
         if (!BluetoothPermissionHelper.hasConnectPermission(context)) {
             reportMissingPermissions(BluetoothPermissionHelper.missingLobbyPermissions(context))
@@ -1162,9 +1774,6 @@ class BluetoothClassicManager(
         return true
     }
 
-    /**
-     * Broadcasts a message to ALL connected remote clients (Host) or sends to Host (Guest).
-     */
     fun broadcast(type: BtMessageType, payload: Map<String, String> = emptyMap()): Boolean {
         if (!isHostMode) return send(type, payload)
         if (!BluetoothPermissionHelper.hasConnectPermission(context)) {
@@ -1187,9 +1796,6 @@ class BluetoothClassicManager(
         return true
     }
 
-    /**
-     * Convenience sender: sends to Host when Guest, or broadcasts when Host.
-     */
     fun send(type: BtMessageType, payload: Map<String, String> = emptyMap()): Boolean {
         if (isHostMode) return broadcast(type, payload)
         if (!BluetoothPermissionHelper.hasConnectPermission(context)) {
@@ -1260,13 +1866,22 @@ class BluetoothClassicManager(
     private fun addOrUpdateDevice(item: DiscoveredDeviceItem) {
         val current = _discoveredDevices.value.toMutableList()
         val idx = current.indexOfFirst { it.address == item.address }
-        if (idx >= 0) current[idx] = item else current.add(item)
+        if (idx >= 0) {
+            val prev = current[idx]
+            current[idx] = if (prev.name != "دستگاه بلوتوثی" && item.name == "دستگاه بلوتوثی") prev.copy(isBonded = item.isBonded) else item
+        } else {
+            current.add(item)
+        }
         _discoveredDevices.value = current
+        _discoveredDeviceCount.value = current.size
     }
 
     private fun registerStateReceiverIfNeeded() {
         if (stateReceiverRegistered) return
-        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        val filter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothAdapter.ACTION_SCAN_MODE_CHANGED)
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.registerReceiver(stateChangeReceiver, filter, Context.RECEIVER_EXPORTED)
@@ -1281,6 +1896,8 @@ class BluetoothClassicManager(
         if (receiverRegistered) return
         val filter = IntentFilter().apply {
             addAction(BluetoothDevice.ACTION_FOUND)
+            addAction(BluetoothDevice.ACTION_UUID)
+            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
         }
         runCatching {
@@ -1296,6 +1913,8 @@ class BluetoothClassicManager(
     private fun closeSocketsOnly() {
         acceptJob?.cancel()
         acceptJob = null
+        insecureAcceptJob?.cancel()
+        insecureAcceptJob = null
         hostHeartbeatJob?.cancel()
         hostHeartbeatJob = null
         guestHeartbeatJob?.cancel()
@@ -1306,13 +1925,11 @@ class BluetoothClassicManager(
         guestSession = null
         runCatching { serverSocket?.close() }
         serverSocket = null
+        runCatching { insecureServerSocket?.close() }
+        insecureServerSocket = null
         _connectedClientCount.value = 0
     }
 
-    /**
-     * Gracefully notifies peers (`LEAVE_ROOM` for Guest, `ROOM_CLOSED` for Host)
-     * before closing sockets and clearing room discovery state.
-     */
     fun sendLeaveAndDisconnect(
         roomId: String,
         playerId: String,
@@ -1370,13 +1987,18 @@ class BluetoothClassicManager(
         hostRoomInfoProvider = null
         reconnectJob?.cancel()
         cancelProbing()
+        stopBleAdvertising()
+        stopBleScan()
         isConnectingGuard.set(false)
+        pendingConnectAddress = null
+        _discoverableRejected.value = false
         closeSocketsOnly()
         cancelDiscoverySafely(adapter)
         _status.value = BtConnectionStatus.IDLE
         _statusDetail.value = ""
         _peerDeviceName.value = null
         _discoveredRooms.value = emptyList()
+        _bleStatusMessage.value = null
         seqCounter.set(0L)
     }
 

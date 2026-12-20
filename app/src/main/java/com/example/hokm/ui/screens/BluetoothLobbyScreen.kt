@@ -39,10 +39,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.BluetoothSearching
 import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothConnected
-import androidx.compose.material.icons.rounded.BluetoothSearching
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HourglassEmpty
@@ -81,6 +81,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.hokm.bluetooth.BleRoomBeacon
+import com.example.hokm.bluetooth.BluetoothClassicManager
 import com.example.hokm.bluetooth.BluetoothPermissionHelper
 import com.example.hokm.bluetooth.BtConnectionStatus
 import com.example.hokm.bluetooth.BtRoomMode
@@ -147,6 +149,12 @@ fun BluetoothLobbyScreen(
     onDismissLeaveRoom: () -> Unit = {},
     onConfirmLeaveRoom: () -> Unit = {},
     permissionErrorMessage: String? = null,
+    isDiscoverable: Boolean = false,
+    discoverableRejected: Boolean = false,
+    isBleAdvertising: Boolean = false,
+    bleStatusMessage: String? = null,
+    discoveredDeviceCount: Int = discoveredDevices.size,
+    onHostDiscoverableResult: (approved: Boolean, durationSec: Int) -> Unit = { _, _ -> },
     onCheckBluetoothEnabled: () -> Boolean = { isBluetoothEnabled },
     onRefreshBluetoothState: () -> Unit = {},
     onPermissionDenied: (List<String>) -> Unit = {}
@@ -200,8 +208,15 @@ fun BluetoothLobbyScreen(
 
     val discoverableLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) {
+    ) { result ->
         syncPermissionSnapshot()
+        val approved = result.resultCode != Activity.RESULT_CANCELED
+        val duration = when {
+            result.resultCode > 0 -> result.resultCode
+            result.resultCode == Activity.RESULT_OK -> BluetoothClassicManager.DISCOVERABLE_DURATION_SEC
+            else -> 0
+        }
+        onHostDiscoverableResult(approved, duration)
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -451,9 +466,14 @@ fun BluetoothLobbyScreen(
                             if (BluetoothPermissionHelper.hasAdvertisePermission(context)) {
                                 runCatching {
                                     val discoverableIntent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                                        putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 240)
+                                        putExtra(
+                                            BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION,
+                                            BluetoothClassicManager.DISCOVERABLE_DURATION_SEC
+                                        )
                                     }
                                     discoverableLauncher.launch(discoverableIntent)
+                                }.onFailure {
+                                    onHostDiscoverableResult(false, 0)
                                 }
                             }
                         }
@@ -463,7 +483,7 @@ fun BluetoothLobbyScreen(
                 RoleActionCard(
                     title = "پیوستن به اتاق",
                     subtitle = "Join Room",
-                    icon = Icons.Rounded.BluetoothSearching,
+                    icon = Icons.AutoMirrored.Rounded.BluetoothSearching,
                     selected = role == BtLobbyRole.GUEST,
                     testTag = "bt_join_room_button",
                     onClick = { runWithBtChecks(requireScan = true) { onSelectGuest() } },
@@ -510,15 +530,64 @@ fun BluetoothLobbyScreen(
                             remoteAvatarBitmaps = remoteAvatarBitmaps
                         )
 
-                        // Make discoverable again helper
+                        // Discoverability warning & live status
+                        if (discoverableRejected) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = DangerRed.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.7f)),
+                                modifier = Modifier.testTag("bt_discoverable_warning")
+                            ) {
+                                Text(
+                                    text = "درخواست قابل‌شناسایی شدن گوشی رد شد. بدون تأیید آن، سایر گوشی‌ها ممکن است اتاق شما را پیدا نکنند.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFFB4BC),
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        } else if (isDiscoverable || isBleAdvertising) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = SuccessEmerald.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, SuccessEmerald.copy(alpha = 0.65f)),
+                                modifier = Modifier.testTag("bt_discoverable_active_badge")
+                            ) {
+                                val modeText = when {
+                                    isDiscoverable && isBleAdvertising -> "اتاق قابل کشف است (کلاسیک + BLE)"
+                                    isBleAdvertising -> "پخش BLE فعال است — برای سازگاری کامل کلاسیک را هم فعال کنید"
+                                    else -> "گوشی در حالت قابل‌شناسایی کلاسیک قرار دارد"
+                                }
+                                Text(
+                                    text = modeText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SuccessEmerald,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+
+                        if (!bleStatusMessage.isNullOrBlank()) {
+                            Text(
+                                text = bleStatusMessage,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = IvoryTextMuted
+                            )
+                        }
+
+                        // Make discoverable again helper (300 seconds — Android max standard duration)
                         OutlinedButton(
                             onClick = {
                                 runWithBtChecks(requireAdvertise = true) {
                                     runCatching {
                                         val intent = Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
-                                            putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 240)
+                                            putExtra(
+                                                BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION,
+                                                BluetoothClassicManager.DISCOVERABLE_DURATION_SEC
+                                            )
                                         }
                                         discoverableLauncher.launch(intent)
+                                    }.onFailure {
+                                        onHostDiscoverableResult(false, 0)
                                     }
                                 }
                             },
@@ -528,7 +597,7 @@ fun BluetoothLobbyScreen(
                         ) {
                             Icon(Icons.Rounded.Visibility, contentDescription = null, tint = GoldHighlight)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("قابل شناسایی کردن گوشی (۲۴۰ ثانیه)", color = IvoryText, style = MaterialTheme.typography.labelMedium)
+                            Text("قابل شناسایی کردن گوشی (۳۰۰ ثانیه)", color = IvoryText, style = MaterialTheme.typography.labelMedium)
                         }
 
                         // AI difficulty selector ONLY when in 2P+2AI mode (ZERO AI in 4P!)
@@ -674,11 +743,19 @@ fun BluetoothLobbyScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "اتاق‌های بازی پیدا‌شده (${discoveredRooms.size.toPersianDigits()})",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = GoldHighlight
-                                )
+                                Column {
+                                    Text(
+                                        text = "اتاق‌های بازی پیدا‌شده (${discoveredRooms.size.toPersianDigits()})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = GoldHighlight
+                                    )
+                                    Text(
+                                        text = "دستگاه‌های بلوتوثی شناسایی‌شده: ${discoveredDeviceCount.toPersianDigits()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = IvoryTextMuted,
+                                        modifier = Modifier.testTag("bt_discovered_device_count")
+                                    )
+                                }
                                 OutlinedButton(
                                     onClick = { runWithBtChecks(requireScan = true) { onSelectGuest() } },
                                     border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.4f)),
@@ -687,11 +764,26 @@ fun BluetoothLobbyScreen(
                                 ) {
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, tint = GoldHighlight, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("جستجو", color = IvoryText, style = MaterialTheme.typography.labelMedium)
+                                    Text("جست‌وجوی مجدد", color = IvoryText, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
 
+                            if (!bleStatusMessage.isNullOrBlank()) {
+                                Text(
+                                    text = bleStatusMessage,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = IvoryTextMuted,
+                                    modifier = Modifier.testTag("bt_ble_status_notice")
+                                )
+                            }
+
                             if (discoveredRooms.isEmpty()) {
+                                val isActivelySearching = status == BtConnectionStatus.SEARCHING ||
+                                    status == BtConnectionStatus.CHECKING_PERMISSIONS ||
+                                    status == BtConnectionStatus.PREPARING_BLUETOOTH ||
+                                    status == BtConnectionStatus.DEVICE_FOUND ||
+                                    status == BtConnectionStatus.CHECKING_SERVICE ||
+                                    isProbingRooms
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -699,20 +791,29 @@ fun BluetoothLobbyScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        if (status == BtConnectionStatus.SEARCHING || isProbingRooms) {
+                                        if (isActivelySearching) {
                                             CircularProgressIndicator(color = GoldHighlight, modifier = Modifier.size(30.dp), strokeWidth = 3.dp)
                                             Text(
-                                                text = if (isProbingRooms) "در حال دریافت اطلاعات اتاق‌ها..." else "در حال جستجوی اتاق‌های فعال اطراف...",
+                                                text = if (isProbingRooms || status == BtConnectionStatus.CHECKING_SERVICE) {
+                                                    "در حال بررسی سرویس بازی و دریافت نام اتاق..."
+                                                } else {
+                                                    "در حال جست‌وجوی اتاق‌های فعال (کلاسیک + BLE)..."
+                                                },
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = GoldHighlight,
                                                 textAlign = TextAlign.Center
                                             )
                                         }
                                         Text(
-                                            text = "مطمئن شوید میزبان «ایجاد اتاق» را زده و گوشی او قابل شناسایی است. نیازی به جفت‌سازی قبلی نیست و تأیید استاندارد اندروید هنگام اتصال نمایش داده می‌شود.",
+                                            text = if (isActivelySearching) {
+                                                "مطمئن شوید میزبان «ایجاد اتاق» را زده و گوشی او قابل شناسایی است. نیازی به جفت‌سازی دستی نیست."
+                                            } else {
+                                                BleRoomBeacon.NO_ROOMS_FOUND_PERSIAN
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = IvoryTextMuted,
-                                            textAlign = TextAlign.Center
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.testTag("bt_no_rooms_message")
                                         )
                                     }
                                 }
@@ -1150,21 +1251,28 @@ private fun BtStatusBanner(
     detail: String
 ) {
     val dotColor = when (status) {
-        BtConnectionStatus.CONNECTED, BtConnectionStatus.IN_GAME -> SuccessEmerald
-        BtConnectionStatus.DISCONNECTED -> DangerRed
-        BtConnectionStatus.SEARCHING, BtConnectionStatus.CONNECTING,
-        BtConnectionStatus.RECONNECTING, BtConnectionStatus.WAITING_START,
-        BtConnectionStatus.DEVICE_FOUND -> GoldHighlight
+        BtConnectionStatus.CONNECTED, BtConnectionStatus.IN_GAME, BtConnectionStatus.ROOM_FOUND -> SuccessEmerald
+        BtConnectionStatus.DISCONNECTED, BtConnectionStatus.SEARCH_FAILED -> DangerRed
+        BtConnectionStatus.CHECKING_PERMISSIONS, BtConnectionStatus.PREPARING_BLUETOOTH,
+        BtConnectionStatus.SEARCHING, BtConnectionStatus.DEVICE_FOUND,
+        BtConnectionStatus.CHECKING_SERVICE, BtConnectionStatus.CONNECTING,
+        BtConnectionStatus.WAITING_CONFIRMATION, BtConnectionStatus.RECONNECTING,
+        BtConnectionStatus.WAITING_START -> GoldHighlight
         BtConnectionStatus.IDLE -> IvoryTextMuted
     }
     val icon = when (status) {
         BtConnectionStatus.CONNECTED, BtConnectionStatus.IN_GAME -> Icons.Rounded.BluetoothConnected
-        BtConnectionStatus.SEARCHING, BtConnectionStatus.DEVICE_FOUND -> Icons.Rounded.BluetoothSearching
+        BtConnectionStatus.SEARCHING, BtConnectionStatus.DEVICE_FOUND,
+        BtConnectionStatus.CHECKING_SERVICE, BtConnectionStatus.ROOM_FOUND -> Icons.AutoMirrored.Rounded.BluetoothSearching
         else -> Icons.Rounded.Bluetooth
     }
     val pulseAlpha = if (status in setOf(
+            BtConnectionStatus.CHECKING_PERMISSIONS,
+            BtConnectionStatus.PREPARING_BLUETOOTH,
             BtConnectionStatus.SEARCHING,
+            BtConnectionStatus.CHECKING_SERVICE,
             BtConnectionStatus.CONNECTING,
+            BtConnectionStatus.WAITING_CONFIRMATION,
             BtConnectionStatus.WAITING_START,
             BtConnectionStatus.RECONNECTING
         )

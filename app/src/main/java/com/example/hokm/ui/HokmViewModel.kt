@@ -167,6 +167,12 @@ class HokmViewModel(
     val btDiscoveredDevicesState: StateFlow<List<DiscoveredDeviceItem>> = btManager.discoveredDevices
     val btDiscoveredRoomsState: StateFlow<List<RoomInfoSnapshot>> = btManager.discoveredRooms
     val btIsProbingRoomsState: StateFlow<Boolean> = btManager.isProbingRooms
+    val btDiscoveredDeviceCountState: StateFlow<Int> = btManager.discoveredDeviceCount
+    val btIsDiscoverableState: StateFlow<Boolean> = btManager.isDiscoverable
+    val btDiscoverableRejectedState: StateFlow<Boolean> = btManager.discoverableRejected
+    val btIsBleSupportedState: StateFlow<Boolean> = btManager.isBleSupported
+    val btIsBleAdvertisingState: StateFlow<Boolean> = btManager.isBleAdvertising
+    val btBleStatusMessageState: StateFlow<String?> = btManager.bleStatusMessage
     val btPeerNameState: StateFlow<String?> = btManager.peerDeviceName
 
     private val myPlayerId: String = loadOrCreatePlayerId(application)
@@ -1022,6 +1028,7 @@ class HokmViewModel(
         _uiState.update { it.copy(btRoomState = roomState, btOnlineSeats = activeOnlineSeats()) }
         if (ui.btRole == BtLobbyRole.HOST) {
             btManager.updateHostRoomInfoProvider(::buildHostRoomInfoSnapshot)
+            btManager.refreshHostBeacon()
             btManager.broadcast(BtMessageType.ROOM_STATE, roomState.toPayload())
         }
     }
@@ -1198,6 +1205,13 @@ class HokmViewModel(
     fun onBluetoothPermissionsDenied(missingPermissions: List<String>) {
         btManager.reportPermissionDenied(missingPermissions)
         showToast("برای اتصال بلوتوثی، لطفاً مجوزهای لازم را صادر کنید")
+    }
+
+    fun onHostDiscoverableResult(approved: Boolean, durationSec: Int) {
+        btManager.onDiscoverableResult(approved, durationSec)
+        if (!approved) {
+            showToast("درخواست قابل‌شناسایی شدن رد شد")
+        }
     }
 
     fun selectBtRoomMode(mode: BtRoomMode) {

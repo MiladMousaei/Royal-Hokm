@@ -2,9 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Optional Bluetooth Classic hardware so devices without BT can still run offline mode -->
+    <!-- Optional Bluetooth Classic & BLE hardware so devices without BT/BLE can still run offline or Classic-only mode -->
     <uses-feature
         android:name="android.hardware.bluetooth"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.bluetooth_le"
         android:required="false" />
 
     <!-- Bluetooth Classic install-time permissions (kept without maxSdkVersion for OEM Android 12+ stacks that still check them) -->

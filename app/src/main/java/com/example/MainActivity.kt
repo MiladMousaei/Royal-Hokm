@@ -103,6 +103,11 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
     val btDevices by viewModel.btDiscoveredDevicesState.collectAsStateWithLifecycle()
     val btDiscoveredRooms by viewModel.btDiscoveredRoomsState.collectAsStateWithLifecycle()
     val btIsProbingRooms by viewModel.btIsProbingRoomsState.collectAsStateWithLifecycle()
+    val btDiscoveredDeviceCount by viewModel.btDiscoveredDeviceCountState.collectAsStateWithLifecycle()
+    val btIsDiscoverable by viewModel.btIsDiscoverableState.collectAsStateWithLifecycle()
+    val btDiscoverableRejected by viewModel.btDiscoverableRejectedState.collectAsStateWithLifecycle()
+    val btIsBleAdvertising by viewModel.btIsBleAdvertisingState.collectAsStateWithLifecycle()
+    val btBleStatusMessage by viewModel.btBleStatusMessageState.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -233,6 +238,11 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 isBluetoothSupported = viewModel.btManager.isBluetoothSupported(),
                 isBluetoothEnabled = btEnabled,
                 permissionErrorMessage = btPermissionDenied,
+                isDiscoverable = btIsDiscoverable,
+                discoverableRejected = btDiscoverableRejected,
+                isBleAdvertising = btIsBleAdvertising,
+                bleStatusMessage = btBleStatusMessage,
+                discoveredDeviceCount = btDiscoveredDeviceCount,
                 discoveredDevices = btDevices,
                 discoveredRooms = btDiscoveredRooms,
                 isProbingRooms = btIsProbingRooms,
@@ -253,6 +263,7 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onConnectRoom = viewModel::connectToBtRoom,
                 onStartMatchAsHost = viewModel::startBluetoothMatchAsHost,
                 onRetryConnect = viewModel::retryBluetoothReconnect,
+                onHostDiscoverableResult = viewModel::onHostDiscoverableResult,
                 onCheckBluetoothEnabled = { viewModel.btManager.isBluetoothEnabled() },
                 onRefreshBluetoothState = viewModel::refreshBluetoothState,
                 onPermissionDenied = viewModel::onBluetoothPermissionsDenied,

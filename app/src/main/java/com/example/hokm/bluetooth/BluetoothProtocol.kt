@@ -46,13 +46,19 @@ enum class BtMessageType {
 
 enum class BtConnectionStatus(val persianLabel: String) {
     IDLE("آماده اتصال"),
-    SEARCHING("در حال جستجو"),
+    CHECKING_PERMISSIONS("در حال بررسی مجوزها"),
+    PREPARING_BLUETOOTH("در حال آماده‌سازی بلوتوث"),
+    SEARCHING("در حال جست‌وجوی اتاق‌ها"),
     DEVICE_FOUND("دستگاه پیدا شد"),
-    CONNECTING("در حال اتصال"),
+    CHECKING_SERVICE("در حال بررسی سرویس بازی"),
+    ROOM_FOUND("اتاق پیدا شد"),
+    CONNECTING("در حال اتصال به میزبان"),
+    WAITING_CONFIRMATION("در انتظار تأیید اتصال"),
     CONNECTED("اتصال موفق"),
     WAITING_START("منتظر تکمیل بازیکنان"),
     IN_GAME("بازی در حال اجرا"),
     DISCONNECTED("ارتباط قطع شد"),
+    SEARCH_FAILED("جست‌وجو ناموفق"),
     RECONNECTING("تلاش برای اتصال مجدد")
 }
 
