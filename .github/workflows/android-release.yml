@@ -6,24 +6,27 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
-      tag_name:
-        description: "Release tag (e.g. v2.0)"
-        required: true
-        default: "v2.0"
-      allow_debug_fallback:
-        description: "Allow unsigned/debug APK if release secrets are missing (testing only)"
+      build_label:
+        description: "Test build label (e.g. v2.0-test)"
         required: false
-        type: boolean
-        default: false
+        default: "v2.0-test"
 
 permissions:
   contents: read
 
 jobs:
-  build-and-release:
+  # ---------------------------------------------------------------------------
+  # Path 1: Test Build (manual dispatch only)
+  # Runs unit/Compose tests and builds a DEBUG APK artifact for internal testing.
+  # Does NOT require any release keystore or GitHub Secrets.
+  # Never publishes a GitHub Release.
+  # ---------------------------------------------------------------------------
+  test-build:
+    name: Test Build (Debug APK Artifact)
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -62,28 +65,7 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Validate release signing secrets & decode keystore
-        id: release_key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-          ALLOW_DEBUG: ${{ github.event.inputs.allow_debug_fallback || 'false' }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/my-upload-key.jks"
-            echo "keystore_path=$RUNNER_TEMP/my-upload-key.jks" >> "$GITHUB_OUTPUT"
-            echo "signed=true" >> "$GITHUB_OUTPUT"
-          elif [ "$ALLOW_DEBUG" = "true" ]; then
-            echo "::warning::Release secrets missing; building a DEBUG APK for testing only (may trigger Google Play Protect warnings)."
-            echo "signed=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "::error::Missing required GitHub Secrets: KEYSTORE_BASE64, STORE_PASSWORD, KEY_PASSWORD. Configure a persistent release keystore so releases are consistently signed and not built as debug APKs."
-            exit 1
-          fi
-
-      - name: Ensure debug.keystore exists for unit tests
-        if: steps.release_key.outputs.signed != 'true'
+      - name: Ensure debug.keystore exists for debug build
         run: |
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -v \
@@ -97,7 +79,7 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run Unit Tests
+      - name: Run Unit & Compose Tests
         run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Print Unit Test Failures
@@ -106,42 +88,147 @@ jobs:
           echo "=== Failed Test Details ==="
           grep -rn -A 8 "<failure\|<error" app/build/test-results/testDebugUnitTest/ || true
 
-      - name: Upload Test Report on Failure
-        if: failure()
+      - name: Upload Test Report & Results
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-report
-          path: app/build/reports/tests/testDebugUnitTest/
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
 
-      - name: Build Debug APK (testing only)
-        if: steps.release_key.outputs.signed != 'true'
+      - name: Build Debug APK (Internal Testing Only)
         run: gradle :app:assembleDebug --no-daemon
 
+      - name: Prepare & Hash Debug APK
+        id: debug_apk
+        env:
+          BUILD_LABEL: ${{ github.event.inputs.build_label || 'test' }}
+        run: |
+          SAFE_LABEL="$(printf '%s' "$BUILD_LABEL" | tr -c 'A-Za-z0-9._-' '-')"
+          OUT_APK="HOKM-ROYALE-${SAFE_LABEL}-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$OUT_APK"
+          sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
+          cat "${OUT_APK}.sha256"
+          echo "file=$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "sha_file=${OUT_APK}.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Debug APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HOKM-ROYALE-TEST-DEBUG-APK
+          retention-days: 14
+          path: |
+            ${{ steps.debug_apk.outputs.file }}
+            ${{ steps.debug_apk.outputs.sha_file }}
+
+  # ---------------------------------------------------------------------------
+  # Path 2: Production Release (v* tag push only)
+  # Strictly requires persistent release signing secrets.
+  # Verifies APK signature with apksigner, records SHA-256, cleans up keystore,
+  # and publishes the signed release APK to GitHub Releases.
+  # ---------------------------------------------------------------------------
+  production-release:
+    name: Production Release (Signed APK)
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Validate required release signing secrets
+        id: release_key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          MISSING=""
+          [ -z "$KEYSTORE_BASE64" ] && MISSING="${MISSING} KEYSTORE_BASE64"
+          [ -z "$STORE_PASSWORD" ] && MISSING="${MISSING} STORE_PASSWORD"
+          [ -z "$KEY_PASSWORD" ] && MISSING="${MISSING} KEY_PASSWORD"
+          if [ -n "$MISSING" ]; then
+            echo "::error::Missing required GitHub Secrets for Production Release:${MISSING}. Add all three secrets before pushing a v* tag."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/my-upload-key.jks"
+          echo "keystore_path=$RUNNER_TEMP/my-upload-key.jks" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort | tail -n 1)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager not found in $SDK_ROOT"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --install "platform-tools"
+          "$SDKMANAGER" --install "platforms;android-37.0" || "$SDKMANAGER" --install "platforms;android-37" || true
+          if [ -d "$SDK_ROOT/platforms/android-37.0" ] && [ ! -e "$SDK_ROOT/platforms/android-37" ]; then
+            ln -s "$SDK_ROOT/platforms/android-37.0" "$SDK_ROOT/platforms/android-37"
+          fi
+          ls -la "$SDK_ROOT/platforms"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Run Unit & Compose Tests
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Print Unit Test Failures
+        if: failure()
+        run: |
+          echo "=== Failed Test Details ==="
+          grep -rn -A 8 "<failure\|<error" app/build/test-results/testDebugUnitTest/ || true
+
+      - name: Upload Test Report & Results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-unit-test-report
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
+
       - name: Build Signed Release APK
-        if: steps.release_key.outputs.signed == 'true'
         env:
           KEYSTORE_PATH: ${{ steps.release_key.outputs.keystore_path }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle :app:assembleRelease --no-daemon
 
-      - name: Prepare, Verify Signature & Hash APK
+      - name: Verify Release Signature & Compute SHA-256
         id: apk
         run: |
-          TAG="${{ github.event.inputs.tag_name || github.ref_name }}"
-          if [ "${{ steps.release_key.outputs.signed }}" = "true" ]; then
-            SRC_APK="app/build/outputs/apk/release/app-release.apk"
-            OUT_APK="HOKM-ROYALE-${TAG}.apk"
-          else
-            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
-            OUT_APK="HOKM-ROYALE-${TAG}-debug.apk"
-          fi
-          cp "$SRC_APK" "$OUT_APK"
+          TAG="${{ github.ref_name }}"
+          OUT_APK="HOKM-ROYALE-${TAG}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$OUT_APK"
 
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f 2>/dev/null | sort | tail -n 1)"
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose --print-certs "$OUT_APK"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in $ANDROID_HOME/build-tools; refusing to publish an unverified release APK."
+            exit 1
           fi
+          "$APKSIGNER" verify --verbose --print-certs "$OUT_APK"
+
           sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
           cat "${OUT_APK}.sha256"
 
@@ -153,16 +240,15 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/my-upload-key.jks" my-upload-key.jks
 
-      - name: Upload APK & SHA-256 Artifacts
+      - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HOKM-ROYALE-APK
+          name: HOKM-ROYALE-RELEASE-APK
           path: |
             ${{ steps.apk.outputs.file }}
             ${{ steps.apk.outputs.sha_file }}
 
       - name: Create GitHub Release
-        if: steps.release_key.outputs.signed == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.apk.outputs.tag }}
