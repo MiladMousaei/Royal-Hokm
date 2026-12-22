@@ -308,6 +308,19 @@ fun AboutScreen(onBack: () -> Unit) {
                         color = IvoryTextMuted.copy(alpha = 0.72f),
                         modifier = Modifier.testTag("about_version_text")
                     )
+
+                    Text(
+                        text = "تصویر پشت کارت تخت جمشید (دروازه ملل): اثر User:Ggia، از Wikimedia Commons، با مجوز CC BY-SA 3.0 (برش‌خورده و بهینه‌شده برای ابعاد کارت).",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 16.sp
+                        ),
+                        color = IvoryTextMuted.copy(alpha = 0.56f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp)
+                            .testTag("about_persepolis_attribution")
+                    )
                 }
             }
         }

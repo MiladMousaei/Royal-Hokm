@@ -183,6 +183,17 @@ class CardBackAndNavigationTest {
             }
         }
         composeRule.waitForIdle()
+        // All 4 expandable sections start collapsed
+        composeRule.onNodeWithTag("settings_section_appearance").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_section_audio").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_section_gameplay").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_section_multiplayer").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_card_back_section").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_music_switch").assertDoesNotExist()
+
+        // Expand Appearance section
+        composeRule.onNodeWithTag("settings_section_appearance").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_card_back_section").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("طرح پشت کارت‌ها (۸ طرح)").assertIsDisplayed()
 
@@ -212,11 +223,14 @@ class CardBackAndNavigationTest {
             .performClick()
         assertTrue(resetClicked)
 
-        // Verify the exact existing music toggle still works
+        // Expand Audio section simultaneously (Appearance remains open)
+        composeRule.onNodeWithTag("settings_section_audio").performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_music_switch")
             .performScrollTo()
             .performClick()
         assertTrue(musicToggled)
+        composeRule.onNodeWithTag("settings_card_back_section").assertExists()
     }
 
     @Test

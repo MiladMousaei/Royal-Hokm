@@ -152,7 +152,9 @@ object AvatarStorageManager {
 
     fun deleteCustomAvatar(context: Context, path: String?): Boolean {
         return try {
-            val target = if (!path.isNullOrBlank()) File(path) else avatarFile(context)
+            val baseDir = context.filesDir.canonicalFile
+            val target = if (!path.isNullOrBlank()) File(path).canonicalFile else avatarFile(context).canonicalFile
+            if (!target.path.startsWith(baseDir.path + File.separator)) return false
             if (target.exists()) target.delete() else true
         } catch (_: Exception) {
             false

@@ -391,10 +391,18 @@ class HokmAppIntegrationTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_reset_appearance_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_section_appearance").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_reset_appearance_button").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("settings_section_audio").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_trump_cut_sound_switch").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("settings_section_gameplay").performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_trump_cut_effect_switch").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("settings_haptic_switch").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("settings_trump_cut_sound_switch").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("settings_intensity_slider").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("settings_reduced_motion_switch").performScrollTo().assertIsDisplayed()
     }

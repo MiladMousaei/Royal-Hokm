@@ -509,11 +509,11 @@ fun PlayingCardBack(
 /**
  * Framed royal gold card backs for the 3 exact user-uploaded historical artworks:
  * - [CardBackTheme.CYRUS_THE_GREAT] (`img_back_cyrus.jpg`, 1:1)
- * - [CardBackTheme.PERSEPOLIS_PHOTO] (`img_back_persepolis_photo.jpg`, 1080:731)
+ * - [CardBackTheme.PERSEPOLIS_PHOTO] (`img_back_persepolis_photo.jpg`, real 800:1120 Gate of All Nations photo)
  * - [CardBackTheme.LION_AND_SUN] (`img_back_lion_sun.png`, 1:1 on seamless black velvet)
  *
  * Uses [ContentScale.Fit] inside its exact native aspect ratio so zero stretching,
- * cropping, or distortion ever occurs to the original uploaded artwork.
+ * cropping, or distortion ever occurs to the artwork.
  */
 @Composable
 private fun FramedArtworkCardBackContent(backTheme: CardBackTheme) {
@@ -525,16 +525,16 @@ private fun FramedArtworkCardBackContent(backTheme: CardBackTheme) {
             colors = listOf(Color(0xFF281D14), Color(0xFF1A120C), Color(0xFF0F0A07))
         )
         CardBackTheme.PERSEPOLIS_PHOTO -> Brush.verticalGradient(
-            colors = listOf(Color(0xFF0D2338), Color(0xFF132638), Color(0xFF24180F))
+            colors = listOf(Color(0xFF102A45), Color(0xFF15324E), Color(0xFF1F1A14))
         )
         else -> Brush.verticalGradient(listOf(backTheme.baseColor, backTheme.baseColor))
     }
 
     val isLionSun = backTheme == CardBackTheme.LION_AND_SUN
-    val imageAspect = if (backTheme == CardBackTheme.PERSEPOLIS_PHOTO) 1080f / 731f else 1f
+    val imageAspect = if (backTheme == CardBackTheme.PERSEPOLIS_PHOTO) 800f / 1120f else 1f
     val imageWidthFraction = when (backTheme) {
         CardBackTheme.LION_AND_SUN -> 0.90f
-        CardBackTheme.PERSEPOLIS_PHOTO -> 0.87f
+        CardBackTheme.PERSEPOLIS_PHOTO -> 0.80f
         else -> 0.84f
     }
 
@@ -610,18 +610,6 @@ private fun FramedArtworkCardBackContent(backTheme: CardBackTheme) {
                         color = goldBright.copy(alpha = 0.9f),
                         topLeft = Offset(w / 2f - dSize / 2f, y - dSize / 2f),
                         size = Size(dSize, dSize)
-                    )
-                }
-            }
-
-            // Extra subtle geometric frame accents in upper/lower velvet bands for landscape Persepolis
-            if (backTheme == CardBackTheme.PERSEPOLIS_PHOTO) {
-                listOf(topLineY + h * 0.07f, botLineY - h * 0.07f).forEach { y ->
-                    drawLine(
-                        color = goldBright.copy(alpha = 0.25f),
-                        start = Offset(innerInset + w * 0.14f, y),
-                        end = Offset(w - innerInset - w * 0.14f, y),
-                        strokeWidth = strokeW * 0.6f
                     )
                 }
             }

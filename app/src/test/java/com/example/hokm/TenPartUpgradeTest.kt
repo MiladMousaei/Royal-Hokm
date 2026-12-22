@@ -558,8 +558,16 @@ class TenPartUpgradeTest {
                 )
             }
         }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_section_gameplay").performScrollTo().performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_enable_ners_switch").performScrollTo().assertIsOff()
         composeRule.onNodeWithTag("settings_enable_ace_ners_switch").performScrollTo().assertIsOff()
         composeRule.onNodeWithTag("settings_enable_sers_switch").performScrollTo().assertIsOff()
+
+        // Collapse again cleanly
+        composeRule.onNodeWithTag("settings_section_gameplay").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_enable_ners_switch").assertDoesNotExist()
     }
 }
