@@ -195,12 +195,20 @@ class BluetoothProtocolTest {
             )
         )
         assertEquals(3, partialRoom.connectedHumanCount)
-        assertFalse("4P game must NOT start until all 4 players connect", partialRoom.canStartMatch)
+        assertTrue("2-4P multiplayer game may start with 3 humans (1 AI fill)", partialRoom.canStartMatch)
+        assertEquals(1, partialRoom.aiFillCount)
+
+        val hostOnlyRoom = partialRoom.copy(
+            players = partialRoom.players.mapIndexed { idx, p -> p.copy(connected = idx == 0) }
+        )
+        assertEquals(1, hostOnlyRoom.connectedHumanCount)
+        assertFalse("Multiplayer game must NOT start with only 1 connected human", hostOnlyRoom.canStartMatch)
 
         val fullRoom = partialRoom.copy(
             players = partialRoom.players.map { it.copy(connected = true) }
         )
         assertTrue("4P game may start once all 4 players are connected", fullRoom.canStartMatch)
+        assertEquals(0, fullRoom.aiFillCount)
 
         val roundTrip = BtRoomState.fromPayload(fullRoom.toPayload())
         assertNotNull(roundTrip)

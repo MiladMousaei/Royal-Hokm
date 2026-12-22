@@ -12,6 +12,8 @@ data class GameState(
     val handNumber: Int = 1,
     val hakemSeat: PlayerSeat = PlayerSeat.SOUTH,
     val hokmSuit: Suit? = null,
+    val playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM,
+    val enabledSpecialModes: Set<HokmPlayMode> = emptySet(),
     val currentTurn: PlayerSeat = PlayerSeat.SOUTH,
     val hands: Map<PlayerSeat, List<Card>> = PlayerSeat.entries.associateWith { emptyList() },
     val pendingEight: Map<PlayerSeat, List<Card>> = PlayerSeat.entries.associateWith { emptyList() },
@@ -59,10 +61,12 @@ class GameEngine(
         targetMatchPoints: Int,
         seatProfiles: Map<PlayerSeat, SeatProfile>,
         initialHakem: PlayerSeat? = null,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        enabledSpecialModes: Set<HokmPlayMode> = emptySet()
     ): GameState {
         val hakem = initialHakem ?: deckManager.selectInitialHakem()
         val dealt = deckManager.dealForHand(hakem)
+        val filteredModes = enabledSpecialModes.filter { it.isNoTrump }.toSet()
 
         return GameState(
             gameMode = gameMode,
@@ -72,6 +76,8 @@ class GameEngine(
             handNumber = 1,
             hakemSeat = hakem,
             hokmSuit = null,
+            playMode = HokmPlayMode.NORMAL_HOKM,
+            enabledSpecialModes = filteredModes,
             currentTurn = hakem,
             hands = dealt.initialFive.mapValues { RuleEngine.sortHand(it.value, null) },
             pendingEight = dealt.remainingEight,
@@ -93,28 +99,55 @@ class GameEngine(
     fun finishInitialDeal(state: GameState): GameState {
         if (state.phase != GamePhase.DEALING_INITIAL) return state
         val hakemName = state.seatName(state.hakemSeat)
+        val prompt = if (state.enabledSpecialModes.isNotEmpty()) {
+            "$hakemName حاکم است — انتخاب خال حکم یا حالت ویژه"
+        } else {
+            "$hakemName حاکم است — انتخاب خال حکم"
+        }
         return state.copy(
             phase = GamePhase.CHOOSING_HOKM,
             currentTurn = state.hakemSeat,
-            statusMessage = "$hakemName حاکم است — انتخاب خال حکم"
+            statusMessage = prompt
         )
     }
 
     fun selectHokm(state: GameState, suit: Suit): GameState {
+        return selectPlayMode(state, HokmPlayMode.NORMAL_HOKM, suit)
+    }
+
+    /**
+     * Authoritative hand mode selection by the Hakem before the first card is played.
+     * - For [HokmPlayMode.NORMAL_HOKM], [suit] is required.
+     * - For special no-trump modes (NERS, ACE_NERS, SERS), the mode must be enabled in
+     *   [GameState.enabledSpecialModes], and [hokmSuit] is strictly forced to null.
+     */
+    fun selectPlayMode(state: GameState, mode: HokmPlayMode, suit: Suit? = null): GameState {
         if (state.phase != GamePhase.CHOOSING_HOKM) return state
-        return state.copy(
-            hokmSuit = suit,
-            phase = GamePhase.DEALING_REMAINING,
-            statusMessage = "خال حکم: ${suit.persianName}"
-        )
+        return if (mode.isNoTrump) {
+            if (mode !in state.enabledSpecialModes) return state
+            state.copy(
+                playMode = mode,
+                hokmSuit = null,
+                phase = GamePhase.DEALING_REMAINING,
+                statusMessage = "حالت بازی: ${mode.persianName} (بدون حکم)"
+            )
+        } else {
+            val chosenSuit = suit ?: return state
+            state.copy(
+                playMode = HokmPlayMode.NORMAL_HOKM,
+                hokmSuit = chosenSuit,
+                phase = GamePhase.DEALING_REMAINING,
+                statusMessage = "خال حکم: ${chosenSuit.persianName}"
+            )
+        }
     }
 
     fun finishRemainingDeal(state: GameState): GameState {
         if (state.phase != GamePhase.DEALING_REMAINING) return state
-        val hokm = state.hokmSuit ?: return state
+        val effectiveTrump = if (state.playMode.isNoTrump) null else state.hokmSuit ?: return state
         val combinedHands = PlayerSeat.entries.associateWith { seat ->
             val all = state.hands[seat].orEmpty() + state.pendingEight[seat].orEmpty()
-            RuleEngine.sortHand(all, hokm)
+            RuleEngine.sortHand(all, effectiveTrump, state.playMode)
         }
         check(deckManager.verifyIntegrity(combinedHands)) {
             "Deck integrity check failed after dealing remaining cards"
@@ -143,8 +176,8 @@ class GameEngine(
         val updatedTrick = state.currentTrick + PlayedCard(seat, card)
 
         return if (updatedTrick.size == 4) {
-            val hokm = state.hokmSuit ?: return null
-            val winningPlay = RuleEngine.determineTrickWinner(updatedTrick, hokm)
+            val effectiveTrump = if (state.playMode.isNoTrump) null else state.hokmSuit ?: return null
+            val winningPlay = RuleEngine.determineTrickWinner(updatedTrick, effectiveTrump, state.playMode)
             val winnerName = state.seatName(winningPlay.seat)
             state.copy(
                 hands = updatedHands,
@@ -169,8 +202,8 @@ class GameEngine(
      */
     fun collectCompletedTrick(state: GameState): GameState {
         if (state.phase != GamePhase.TRICK_COMPLETE || state.currentTrick.size != 4) return state
-        val hokm = state.hokmSuit ?: return state
-        val winner = state.lastTrickWinner ?: RuleEngine.determineTrickWinner(state.currentTrick, hokm).seat
+        val effectiveTrump = if (state.playMode.isNoTrump) null else state.hokmSuit ?: return state
+        val winner = state.lastTrickWinner ?: RuleEngine.determineTrickWinner(state.currentTrick, effectiveTrump, state.playMode).seat
         val leader = state.currentTrick.first().seat
         val newRecord = TrickRecord(
             trickNumber = state.completedTricks.size + 1,
@@ -187,8 +220,9 @@ class GameEngine(
                 handNumber = state.handNumber,
                 tricksTeamA = newTricksA,
                 tricksTeamB = newTricksB,
-                hokmSuit = hokm,
-                currentHakem = state.hakemSeat
+                hokmSuit = effectiveTrump,
+                currentHakem = state.hakemSeat,
+                playMode = state.playMode
             )
             val newScoreA = state.scoreTeamA + if (result.winnerTeam == Team.TEAM_A) result.pointsAwarded else 0
             val newScoreB = state.scoreTeamB + if (result.winnerTeam == Team.TEAM_B) result.pointsAwarded else 0
@@ -197,6 +231,7 @@ class GameEngine(
             val message = when {
                 result.isHakemKot -> "حاکم کت! ${result.winnerTeam.persianName} ۳ امتیاز گرفت"
                 result.isKot -> "کت! ${result.winnerTeam.persianName} ۲ امتیاز گرفت"
+                result.playMode.isNoTrump -> "پایان دست (${result.playMode.persianName}) — ۱ امتیاز"
                 else -> "${result.winnerTeam.persianName} برنده دست شد"
             }
 
@@ -233,6 +268,7 @@ class GameEngine(
             phase = GamePhase.DEALING_INITIAL,
             handNumber = state.handNumber + 1,
             hokmSuit = null,
+            playMode = HokmPlayMode.NORMAL_HOKM,
             currentTurn = state.hakemSeat,
             hands = dealt.initialFive.mapValues { RuleEngine.sortHand(it.value, null) },
             pendingEight = dealt.remainingEight,
@@ -261,6 +297,8 @@ class GameEngine(
         put("handNo", state.handNumber.toString())
         put("hakem", state.hakemSeat.name)
         put("hokm", state.hokmSuit?.name ?: "")
+        put("playMode", state.playMode.name)
+        put("specialModes", state.enabledSpecialModes.joinToString(",") { it.name })
         put("turn", state.currentTurn.name)
         put("tricksA", state.tricksTeamA.toString())
         put("tricksB", state.tricksTeamB.toString())
@@ -292,9 +330,10 @@ class GameEngine(
                     h.pointsAwarded,
                     h.isKot,
                     h.isHakemKot,
-                    h.hokmSuit.name,
+                    h.hokmSuit?.name ?: "",
                     h.previousHakem.name,
-                    h.nextHakem.name
+                    h.nextHakem.name,
+                    h.playMode.name
                 ).joinToString(",")
             }
         )
@@ -321,6 +360,13 @@ class GameEngine(
             val hakem = PlayerSeat.valueOf(map.getValue("hakem"))
             val hokmRaw = map["hokm"].orEmpty()
             val hokm = if (hokmRaw.isNotEmpty()) Suit.valueOf(hokmRaw) else null
+            val playMode = HokmPlayMode.fromName(map["playMode"])
+            val specialRaw = map["specialModes"].orEmpty()
+            val enabledSpecialModes = if (specialRaw.isBlank()) emptySet() else specialRaw
+                .split(',')
+                .mapNotNull { runCatching { HokmPlayMode.valueOf(it) }.getOrNull() }
+                .filter { it.isNoTrump }
+                .toSet()
             val turn = PlayerSeat.valueOf(map.getValue("turn"))
             val tricksA = map.getValue("tricksA").toInt()
             val tricksB = map.getValue("tricksB").toInt()
@@ -368,9 +414,10 @@ class GameEngine(
                     pointsAwarded = p[4].toInt(),
                     isKot = p[5].toBoolean(),
                     isHakemKot = p[6].toBoolean(),
-                    hokmSuit = Suit.valueOf(p[7]),
+                    hokmSuit = p[7].takeIf { it.isNotEmpty() }?.let { Suit.valueOf(it) },
                     previousHakem = PlayerSeat.valueOf(p[8]),
-                    nextHakem = PlayerSeat.valueOf(p[9])
+                    nextHakem = PlayerSeat.valueOf(p[9]),
+                    playMode = HokmPlayMode.fromName(p.getOrNull(10))
                 )
             }
 
@@ -388,7 +435,9 @@ class GameEngine(
                 phase = resumedPhase,
                 handNumber = handNo,
                 hakemSeat = hakem,
-                hokmSuit = hokm,
+                hokmSuit = if (playMode.isNoTrump) null else hokm,
+                playMode = playMode,
+                enabledSpecialModes = enabledSpecialModes,
                 currentTurn = turn,
                 hands = hands,
                 pendingEight = pend,

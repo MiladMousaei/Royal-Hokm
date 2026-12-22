@@ -20,7 +20,7 @@ enum class ReactionType(
     LOVE("love", "Love", "عشق", "img_reaction_love"),
     APPLAUSE("applause", "Applause", "تشویق", "img_reaction_applause"),
     FIRE("fire", "Fire", "آتیشی", "img_reaction_fire"),
-    HEARTBROKEN("heartbroken", "Heartbroken", "دلشکسته", "img_reaction_heartbroken"),
+    MIDDLE_FINGER("middle_finger", "Middle Finger", "انگشت وسط", "emoji_middle_finger"),
     CROWN("crown", "Crown", "پادشاه", "img_reaction_crown"),
     CRYING("crying", "Crying", "گریه", "img_reaction_crying"),
     LAUGHING_HARD("laughing_hard", "Laughing Hard", "روده‌بر", "img_reaction_laughing_hard");
@@ -135,21 +135,24 @@ object TrumpCutDetector {
     }
 
     fun buildHandResultEventId(result: HandResult): String {
-        return "hand_${result.handNumber}_${result.winnerTeam.name}_${result.hokmSuit.name}"
+        val suitTag = result.hokmSuit?.name ?: result.playMode.name
+        return "hand_${result.handNumber}_${result.winnerTeam.name}_$suitTag"
     }
 
     fun detectTrumpCut(
         trickBeforePlay: List<PlayedCard>,
         playedCard: Card,
         seat: PlayerSeat,
-        hokmSuit: Suit,
+        hokmSuit: Suit?,
+        playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM,
         eventId: String = UUID.randomUUID().toString(),
         timestampMs: Long = System.currentTimeMillis()
     ): TrumpCutEvent? {
-        if (!RuleEngine.isTrumpCutPlay(trickBeforePlay, playedCard, seat, hokmSuit)) {
+        if (playMode.isNoTrump || hokmSuit == null) return null
+        if (!RuleEngine.isTrumpCutPlay(trickBeforePlay, playedCard, seat, hokmSuit, playMode)) {
             return null
         }
-        val previousWinner = RuleEngine.determineTrickWinner(trickBeforePlay, hokmSuit)
+        val previousWinner = RuleEngine.determineTrickWinner(trickBeforePlay, hokmSuit, playMode)
         return TrumpCutEvent(
             eventId = eventId,
             seat = seat,

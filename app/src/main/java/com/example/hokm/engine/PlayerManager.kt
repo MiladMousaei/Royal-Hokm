@@ -24,7 +24,7 @@ object PlayerManager {
     val avatarOptions: List<AvatarOption> = listOf(
         AvatarOption(
             id = 0,
-            persianName = "شهراد",
+            persianName = "کوروش",
             title = "پادشاه سلطنتی",
             styleKey = "avatar_king",
             accentColorHex = 0xFFF3D982L,
@@ -40,7 +40,7 @@ object PlayerManager {
         ),
         AvatarOption(
             id = 2,
-            persianName = "کوروش",
+            persianName = "مهدی",
             title = "جنتلمن کلاسیک",
             styleKey = "avatar_gentleman",
             accentColorHex = 0xFFD9B44AL,
@@ -48,7 +48,7 @@ object PlayerManager {
         ),
         AvatarOption(
             id = 3,
-            persianName = "تهمینه",
+            persianName = "آدرینا",
             title = "ملکه سلطنتی",
             styleKey = "avatar_queen_f",
             accentColorHex = 0xFFE5C76BL,

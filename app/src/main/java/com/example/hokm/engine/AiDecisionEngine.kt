@@ -88,33 +88,40 @@ class AiDecisionEngine(
         hand: List<Card>,
         currentTrick: List<PlayedCard>,
         completedTricks: List<TrickRecord>,
-        hokmSuit: Suit,
+        hokmSuit: Suit?,
         difficulty: Difficulty,
         teamTricks: Int,
         opponentTricks: Int,
-        hakemSeat: PlayerSeat
+        hakemSeat: PlayerSeat,
+        playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM
     ): Card {
         val ledSuit = currentTrick.firstOrNull()?.card?.suit
         val legal = RuleEngine.legalMoves(hand, ledSuit)
         if (legal.size == 1) return legal.first()
 
+        val effectiveTrump = if (playMode.isNoTrump) null else hokmSuit
         val memory = MemoryTracker(
             viewerSeat = seat,
             viewerHand = hand,
             completedTricks = completedTricks,
             currentTrick = currentTrick,
-            hokmSuit = hokmSuit
+            hokmSuit = effectiveTrump,
+            playMode = playMode
         )
 
+        if (effectiveTrump == null || playMode.isNoTrump) {
+            return chooseNoTrumpCard(seat, legal, currentTrick, memory, difficulty, playMode)
+        }
+
         return when (difficulty) {
-            Difficulty.EASY -> chooseEasy(seat, legal, currentTrick, hokmSuit)
-            Difficulty.MEDIUM -> chooseMedium(seat, legal, currentTrick, hokmSuit, memory)
+            Difficulty.EASY -> chooseEasy(seat, legal, currentTrick, effectiveTrump)
+            Difficulty.MEDIUM -> chooseMedium(seat, legal, currentTrick, effectiveTrump, memory)
             Difficulty.PRO -> chooseStrategic(
                 seat = seat,
                 hand = hand,
                 legal = legal,
                 currentTrick = currentTrick,
-                hokmSuit = hokmSuit,
+                hokmSuit = effectiveTrump,
                 memory = memory,
                 teamTricks = teamTricks,
                 opponentTricks = opponentTricks,
@@ -126,7 +133,7 @@ class AiDecisionEngine(
                 hand = hand,
                 legal = legal,
                 currentTrick = currentTrick,
-                hokmSuit = hokmSuit,
+                hokmSuit = effectiveTrump,
                 memory = memory,
                 teamTricks = teamTricks,
                 opponentTricks = opponentTricks,
@@ -134,6 +141,43 @@ class AiDecisionEngine(
                 hakemSeat = hakemSeat
             )
         }
+    }
+
+    private fun chooseNoTrumpCard(
+        seat: PlayerSeat,
+        legal: List<Card>,
+        currentTrick: List<PlayedCard>,
+        memory: MemoryTracker,
+        difficulty: Difficulty,
+        playMode: HokmPlayMode
+    ): Card {
+        if (difficulty == Difficulty.EASY && random.nextDouble() < 0.25) {
+            return legal[random.nextInt(legal.size)]
+        }
+        fun strength(card: Card) = RuleEngine.cardStrength(card.rank, playMode)
+
+        if (currentTrick.isEmpty()) {
+            // Lead a boss card in suit when possible, otherwise lowest card
+            val boss = legal.filter { memory.isBossInSuit(it) }.maxByOrNull { strength(it) }
+            if (boss != null) return boss
+            return legal.minBy { strength(it) }
+        }
+
+        val currentWinner = RuleEngine.determineTrickWinner(currentTrick, null, playMode)
+        val partnerWinning = currentWinner.seat == seat.partnerSeat()
+        if (partnerWinning && (currentTrick.size == 3 || memory.isBossInSuit(currentWinner.card))) {
+            return legal.minBy { strength(it) }
+        }
+
+        val ledSuit = currentTrick.first().card.suit
+        val winning = legal.filter {
+            it.suit == ledSuit && RuleEngine.isCardCurrentlyWinning(it, currentTrick, null, playMode)
+        }
+        if (winning.isNotEmpty() && !partnerWinning) {
+            // Win as cheaply as possible using the mode's true strength order
+            return winning.minBy { strength(it) }
+        }
+        return legal.minBy { strength(it) }
     }
 
     private fun chooseEasy(

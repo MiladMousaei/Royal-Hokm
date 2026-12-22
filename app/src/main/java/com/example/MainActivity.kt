@@ -49,6 +49,7 @@ import kotlinx.coroutines.launch
 import com.example.hokm.ui.components.DifficultyPickerDialog
 import com.example.hokm.ui.components.InGamePauseDialog
 import com.example.hokm.ui.components.LastTrickDialog
+import com.example.hokm.ui.components.WebVersionDialog
 import com.example.hokm.ui.screens.AboutScreen
 import com.example.hokm.ui.screens.BluetoothLobbyScreen
 import com.example.hokm.ui.screens.GameTableScreen
@@ -128,6 +129,7 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
     val doubleBackTracker = remember { DoubleBackExitTracker() }
 
     val hasOpenOverlay = uiState.showDifficultySheet ||
+        uiState.showWebVersionDialog ||
         uiState.showInGameMenu ||
         uiState.showLastTrickDialog ||
         uiState.showLeaveRoomConfirm
@@ -203,6 +205,7 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onOpenBluetooth = { viewModel.openBluetoothLobby() },
                 onOpenRules = { viewModel.navigateTo(AppScreen.RULES) },
                 onPickDifficulty = { viewModel.toggleDifficultySheet(true) },
+                onOpenWebVersion = { viewModel.toggleWebVersionDialog(true) },
                 onOpenProfile = { viewModel.navigateTo(AppScreen.PROFILE) },
                 onOpenSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
                 onOpenAbout = { viewModel.navigateTo(AppScreen.ABOUT) }
@@ -284,6 +287,7 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onCardTap = viewModel::onCardTapped,
                 onCardSwipeUp = viewModel::onCardSwipedUp,
                 onSelectHokm = viewModel::onSelectHokm,
+                onSelectPlayMode = viewModel::onSelectPlayMode,
                 onToggleMute = viewModel::toggleSound,
                 onOpenPauseMenu = { viewModel.toggleInGameMenu(true) },
                 onOpenLastTrick = { viewModel.toggleLastTrickDialog(true) },
@@ -325,6 +329,9 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onToggleTrumpCutSound = viewModel::toggleTrumpCutSound,
                 onAnimationIntensityChange = viewModel::updateAnimationIntensity,
                 onToggleReducedMotion = viewModel::toggleReducedMotion,
+                onToggleEnableNers = viewModel::toggleEnableNers,
+                onToggleEnableAceNers = viewModel::toggleEnableAceNers,
+                onToggleEnableSers = viewModel::toggleEnableSers,
                 onClearSavedGame = viewModel::clearSavedGame,
                 onOpenProfile = { viewModel.navigateTo(AppScreen.PROFILE) },
                 onOpenRules = { viewModel.navigateTo(AppScreen.RULES) },
@@ -352,6 +359,12 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
             currentDifficulty = settings.difficulty,
             onSelect = viewModel::updateDifficulty,
             onDismiss = { viewModel.toggleDifficultySheet(false) }
+        )
+    }
+
+    if (uiState.showWebVersionDialog) {
+        WebVersionDialog(
+            onDismiss = { viewModel.toggleWebVersionDialog(false) }
         )
     }
 

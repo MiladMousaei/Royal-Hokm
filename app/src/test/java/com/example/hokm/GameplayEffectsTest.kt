@@ -31,7 +31,7 @@ class GameplayEffectsTest {
 
         val expectedNames = listOf(
             "Laughing", "Cool", "Angry", "Shocked", "Thinking", "Love",
-            "Applause", "Fire", "Heartbroken", "Crown", "Crying", "Laughing Hard"
+            "Applause", "Fire", "Middle Finger", "Crown", "Crying", "Laughing Hard"
         )
         assertEquals(expectedNames, all.map { it.englishLabel })
     }

@@ -82,6 +82,9 @@ fun SettingsScreen(
     onToggleTrumpCutSound: () -> Unit = {},
     onAnimationIntensityChange: (Float) -> Unit = {},
     onToggleReducedMotion: () -> Unit = {},
+    onToggleEnableNers: () -> Unit = {},
+    onToggleEnableAceNers: () -> Unit = {},
+    onToggleEnableSers: () -> Unit = {},
     onClearSavedGame: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenRules: () -> Unit,
@@ -360,6 +363,37 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            // Special Game Modes (Ners, Ace Ners, Sers — default OFF)
+            SettingsCard(title = "حالت‌های ویژه بازی") {
+                SettingSwitchRow(
+                    title = "فعال‌سازی نرس",
+                    subtitle = "بدون حکم • ۲ بالاترین و آس پایین‌ترین (۲ > ۳ > ... > K > A)",
+                    checked = settings.enableNers,
+                    onCheckedChange = { onToggleEnableNers() },
+                    testTag = "settings_enable_ners_switch"
+                )
+                SettingSwitchRow(
+                    title = "فعال‌سازی آس نرس",
+                    subtitle = "بدون حکم • آس بالاترین، سپس ۲ تا شاه (A > ۲ > ۳ > ... > K)",
+                    checked = settings.enableAceNers,
+                    onCheckedChange = { onToggleEnableAceNers() },
+                    testTag = "settings_enable_ace_ners_switch"
+                )
+                SettingSwitchRow(
+                    title = "فعال‌سازی سرس",
+                    subtitle = "بدون حکم • ترتیب کلاسیک قدرت (A > K > Q > J > ۱۰ > ... > ۲)",
+                    checked = settings.enableSers,
+                    onCheckedChange = { onToggleEnableSers() },
+                    testTag = "settings_enable_sers_switch"
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "با فعال‌کردن هر حالت، حاکم می‌تواند پیش از بازی آن را برای کل دست انتخاب کند.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = IvoryTextMuted
+                )
             }
 
             // Audio & Gameplay Toggles

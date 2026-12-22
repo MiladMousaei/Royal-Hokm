@@ -137,6 +137,31 @@ data class TrickRecord(
     val winner: PlayerSeat
 )
 
+/**
+ * Supported hand play modes in HOKM ROYALE.
+ * - NORMAL_HOKM: Standard Hokm with a chosen trump suit (A > K > ... > 2).
+ * - NERS: No-trump reversed rank order (2 > 3 > ... > Q > K > A).
+ * - ACE_NERS: No-trump with Ace highest, then reversed (A > 2 > 3 > ... > Q > K).
+ * - SERS: No-trump standard rank order (A > K > ... > 2).
+ */
+enum class HokmPlayMode(
+    val persianName: String,
+    val shortBadge: String,
+    val isNoTrump: Boolean
+) {
+    NORMAL_HOKM("حکم معمولی", "حکم", false),
+    NERS("نرس", "نرس", true),
+    ACE_NERS("آس نرس", "آس نرس", true),
+    SERS("سرس", "سرس", true);
+
+    companion object {
+        val SPECIAL_MODES: List<HokmPlayMode> = listOf(NERS, ACE_NERS, SERS)
+
+        fun fromName(name: String?): HokmPlayMode =
+            entries.firstOrNull { it.name == name } ?: NORMAL_HOKM
+    }
+}
+
 data class HandResult(
     val handNumber: Int,
     val winnerTeam: Team,
@@ -145,9 +170,10 @@ data class HandResult(
     val pointsAwarded: Int,
     val isKot: Boolean,
     val isHakemKot: Boolean,
-    val hokmSuit: Suit,
+    val hokmSuit: Suit?,
     val previousHakem: PlayerSeat,
-    val nextHakem: PlayerSeat
+    val nextHakem: PlayerSeat,
+    val playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM
 )
 
 /**

@@ -667,8 +667,65 @@ fun BluetoothLobbyScreen(
                             }
                         }
 
+                        if (roomMode == BtRoomMode.FOUR_PLAYER_REAL) {
+                            val humans = effectiveRoomState.humanSeatCount
+                            val aiCount = effectiveRoomState.aiFillCount
+                            val compositionText = if (aiCount > 0) {
+                                "${humans.toPersianDigits()} انسان + ${aiCount.toPersianDigits()} هوش مصنوعی"
+                            } else {
+                                "${humans.toPersianDigits()} انسان واقعی (بدون هوش مصنوعی)"
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = EmeraldSurfaceElevated.copy(alpha = 0.85f),
+                                border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("bt_multiplayer_composition_badge")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "ترکیب بازی: $compositionText",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = GoldHighlight,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "جایگاه‌های خالی هنگام شروع به‌صورت خودکار با هوش مصنوعی پر می‌شوند.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = IvoryTextMuted
+                                    )
+                                }
+                            }
+                        }
+
+                        if (effectiveRoomState.enabledSpecialModes.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = RoyalGold.copy(alpha = 0.14f),
+                                border = BorderStroke(0.9.dp, GoldHighlight.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("bt_enabled_special_modes_badge")
+                            ) {
+                                Text(
+                                    text = "حالت‌های ویژه فعال: ${
+                                        effectiveRoomState.enabledSpecialModes.joinToString(" • ") { it.persianName }
+                                    }",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GoldHighlight,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+
                         val canStart = effectiveRoomState.canStartMatch
-                        val remaining = (effectiveRoomState.capacity - effectiveRoomState.connectedHumanCount).coerceAtLeast(0)
+                        val humansConnected = effectiveRoomState.humanSeatCount
+                        val aiToFill = effectiveRoomState.aiFillCount
                         Button(
                             onClick = { runWithBtChecks { onStartMatchAsHost() } },
                             enabled = canStart,
@@ -685,9 +742,15 @@ fun BluetoothLobbyScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = if (canStart) {
-                                    if (roomMode == BtRoomMode.FOUR_PLAYER_REAL) "شروع بازی چهار نفره" else "شروع مسابقه بلوتوثی"
+                                    when {
+                                        roomMode == BtRoomMode.FOUR_PLAYER_REAL && aiToFill > 0 ->
+                                            "شروع بازی (${humansConnected.toPersianDigits()} انسان + ${aiToFill.toPersianDigits()} AI)"
+                                        roomMode == BtRoomMode.FOUR_PLAYER_REAL ->
+                                            "شروع بازی ۴ نفره واقعی"
+                                        else -> "شروع مسابقه بلوتوثی"
+                                    }
                                 } else {
-                                    "منتظر اتصال ${remaining.toPersianDigits()} بازیکن دیگر (${effectiveRoomState.connectedHumanCount.toPersianDigits()}/${effectiveRoomState.capacity.toPersianDigits()})"
+                                    "حداقل ۲ بازیکن متصل لازم است (${humansConnected.toPersianDigits()}/${effectiveRoomState.capacity.toPersianDigits()})"
                                 },
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
@@ -922,7 +985,7 @@ fun BluetoothLobbyScreen(
                 ) {
                     Icon(Icons.Rounded.Groups, contentDescription = null, tint = GoldHighlight)
                     Text(
-                        text = "در هر دو حالت دونفره و چهار نفره، کارت‌های مخفی هیچ بازیکنی برای گوشی‌های دیگر ارسال نمی‌شود و تمام حرکات توسط میزبان اعتبارسنجی می‌گردند.",
+                        text = "در حالت‌های دونفره و چندنفره (۲ تا ۴ بازیکن)، کارت‌های مخفی هیچ بازیکنی برای گوشی‌های دیگر ارسال نمی‌شود و تمام حرکات توسط میزبان اعتبارسنجی می‌گردند.",
                         style = MaterialTheme.typography.bodySmall,
                         color = IvoryTextMuted
                     )
@@ -1163,6 +1226,7 @@ private fun RoomRosterCard(
                 val statusText = when {
                     player.isAi -> "هوش مصنوعی"
                     player.connected -> "متصل"
+                    roomState.roomMode == BtRoomMode.FOUR_PLAYER_REAL && roomState.canStartMatch -> "پر می‌شود با AI"
                     else -> "در انتظار..."
                 }
                 Surface(

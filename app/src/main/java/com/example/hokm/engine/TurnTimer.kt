@@ -100,10 +100,10 @@ object TurnAutoPlaySelector {
         if (hand.isEmpty()) return null
         val legal = RuleEngine.legalMoves(hand, state.ledSuit)
         if (legal.isEmpty()) return null
-        val hokm = state.hokmSuit
+        val hokm = if (state.playMode.isNoTrump) null else state.hokmSuit
         return legal.minWithOrNull(
             compareBy<Card> { if (hokm != null && it.suit == hokm) 1 else 0 }
-                .thenBy { it.rank.value }
+                .thenBy { RuleEngine.cardStrength(it.rank, state.playMode) }
         )
     }
 }

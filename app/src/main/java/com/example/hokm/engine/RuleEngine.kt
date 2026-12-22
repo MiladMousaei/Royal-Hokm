@@ -21,72 +21,130 @@ object RuleEngine {
     }
 
     /**
-     * Determines which played card wins a completed or partial trick.
+     * Authoritative rank strength value (higher wins) for the given [playMode]:
+     * - NORMAL_HOKM / SERS: A(14) > K(13) > Q(12) > J(11) > 10(10) > ... > 2(2)
+     * - NERS: 2(14) > 3(13) > ... > 10(6) > J(5) > Q(4) > K(3) > A(2)
+     * - ACE_NERS: A(14) > 2(13) > 3(12) > ... > 10(5) > J(4) > Q(3) > K(2)
      */
-    fun determineTrickWinner(trick: List<PlayedCard>, hokmSuit: Suit): PlayedCard {
+    fun cardStrength(rank: Rank, playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM): Int {
+        return when (playMode) {
+            HokmPlayMode.NORMAL_HOKM, HokmPlayMode.SERS -> rank.value
+            HokmPlayMode.NERS -> when (rank) {
+                Rank.TWO -> 14
+                Rank.THREE -> 13
+                Rank.FOUR -> 12
+                Rank.FIVE -> 11
+                Rank.SIX -> 10
+                Rank.SEVEN -> 9
+                Rank.EIGHT -> 8
+                Rank.NINE -> 7
+                Rank.TEN -> 6
+                Rank.JACK -> 5
+                Rank.QUEEN -> 4
+                Rank.KING -> 3
+                Rank.ACE -> 2
+            }
+            HokmPlayMode.ACE_NERS -> when (rank) {
+                Rank.ACE -> 14
+                Rank.TWO -> 13
+                Rank.THREE -> 12
+                Rank.FOUR -> 11
+                Rank.FIVE -> 10
+                Rank.SIX -> 9
+                Rank.SEVEN -> 8
+                Rank.EIGHT -> 7
+                Rank.NINE -> 6
+                Rank.TEN -> 5
+                Rank.JACK -> 4
+                Rank.QUEEN -> 3
+                Rank.KING -> 2
+            }
+        }
+    }
+
+    /**
+     * Determines which played card wins a completed or partial trick.
+     * In no-trump special modes (NERS, ACE_NERS, SERS), [hokmSuit] is ignored completely.
+     */
+    fun determineTrickWinner(
+        trick: List<PlayedCard>,
+        hokmSuit: Suit?,
+        playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM
+    ): PlayedCard {
         require(trick.isNotEmpty()) { "Trick cannot be empty" }
         val ledSuit = trick.first().card.suit
-        val trumps = trick.filter { it.card.suit == hokmSuit }
+        val effectiveTrump = if (playMode.isNoTrump) null else hokmSuit
+        val trumps = if (effectiveTrump != null) trick.filter { it.card.suit == effectiveTrump } else emptyList()
         return if (trumps.isNotEmpty()) {
-            trumps.maxBy { it.card.rank.value }
+            trumps.maxBy { cardStrength(it.card.rank, playMode) }
         } else {
-            trick.filter { it.card.suit == ledSuit }.maxBy { it.card.rank.value }
+            trick.filter { it.card.suit == ledSuit }.maxBy { cardStrength(it.card.rank, playMode) }
         }
     }
 
     fun isCardCurrentlyWinning(
         candidate: Card,
         currentTrick: List<PlayedCard>,
-        hokmSuit: Suit
+        hokmSuit: Suit?,
+        playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM
     ): Boolean {
         if (currentTrick.isEmpty()) return true
-        val winner = determineTrickWinner(currentTrick, hokmSuit)
+        val effectiveTrump = if (playMode.isNoTrump) null else hokmSuit
+        val winner = determineTrickWinner(currentTrick, effectiveTrump, playMode)
         val winnerCard = winner.card
         val ledSuit = currentTrick.first().card.suit
+        val candidateStrength = cardStrength(candidate.rank, playMode)
+        val winnerStrength = cardStrength(winnerCard.rank, playMode)
 
         return when {
-            candidate.suit == hokmSuit && winnerCard.suit == hokmSuit ->
-                candidate.rank.value > winnerCard.rank.value
-            candidate.suit == hokmSuit && winnerCard.suit != hokmSuit -> true
-            winnerCard.suit == hokmSuit -> false
-            candidate.suit == ledSuit -> candidate.rank.value > winnerCard.rank.value
+            effectiveTrump != null && candidate.suit == effectiveTrump && winnerCard.suit == effectiveTrump ->
+                candidateStrength > winnerStrength
+            effectiveTrump != null && candidate.suit == effectiveTrump && winnerCard.suit != effectiveTrump -> true
+            effectiveTrump != null && winnerCard.suit == effectiveTrump -> false
+            candidate.suit == ledSuit -> candidateStrength > winnerStrength
             else -> false
         }
     }
 
     /**
      * Authoritative rule check for an authentic trump cut («بُریدم!»).
-     *
-     * True ONLY when ALL hold:
-     * 1. At least one card was already played in the trick ([trickBeforePlay] is non-empty).
-     * 2. The trick was led with a NON-trump suit (`leadSuit != trumpSuit`).
-     * 3. [playedCard] is of [trumpSuit].
-     * 4. [playedCard] changes the winning card/seat by beating the previous trick winner.
+     * Always false in no-trump special modes (NERS, ACE_NERS, SERS).
      */
     fun isTrumpCutPlay(
         trickBeforePlay: List<PlayedCard>,
         playedCard: Card,
         seat: PlayerSeat,
-        trumpSuit: Suit
+        trumpSuit: Suit?,
+        playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM
     ): Boolean {
+        if (playMode.isNoTrump || trumpSuit == null) return false
         if (trickBeforePlay.isEmpty()) return false
         val leadSuit = trickBeforePlay.first().card.suit
         if (leadSuit == trumpSuit) return false
         if (playedCard.suit != trumpSuit) return false
 
-        val previousWinner = determineTrickWinner(trickBeforePlay, trumpSuit)
-        val newWinner = determineTrickWinner(trickBeforePlay + PlayedCard(seat, playedCard), trumpSuit)
+        val previousWinner = determineTrickWinner(trickBeforePlay, trumpSuit, playMode)
+        val newWinner = determineTrickWinner(trickBeforePlay + PlayedCard(seat, playedCard), trumpSuit, playMode)
         return newWinner.seat == seat &&
             newWinner.card == playedCard &&
             !(previousWinner.seat == seat && previousWinner.card == playedCard)
     }
 
+    /**
+     * Calculates the completed hand result and next Hakem.
+     *
+     * Scoring policy:
+     * - NORMAL_HOKM: 1 pt standard win, 2 pts Kot (7-0), 3 pts Hakem-Kot (Hakem loses 0-7).
+     * - Special no-trump modes (NERS, ACE_NERS, SERS): standard 1 pt win with NO auto-Kot/Hakem-Kot
+     *   bonus, because no special-mode Kot rule existed in this codebase previously.
+     */
     fun calculateHandResult(
         handNumber: Int,
         tricksTeamA: Int,
         tricksTeamB: Int,
-        hokmSuit: Suit,
-        currentHakem: PlayerSeat
+        hokmSuit: Suit?,
+        currentHakem: PlayerSeat,
+        playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM
     ): HandResult {
         require(tricksTeamA >= TRICKS_TO_WIN_HAND || tricksTeamB >= TRICKS_TO_WIN_HAND) {
             "Hand is not finished yet ($tricksTeamA - $tricksTeamB)"
@@ -95,7 +153,7 @@ object RuleEngine {
         val loserTricks = if (winnerTeam == Team.TEAM_A) tricksTeamB else tricksTeamA
         val loserTeam = winnerTeam.opponent()
 
-        val isKot = loserTricks == 0
+        val isKot = !playMode.isNoTrump && loserTricks == 0
         val isHakemKot = isKot && loserTeam == currentHakem.team
 
         val pointsAwarded = when {
@@ -118,27 +176,33 @@ object RuleEngine {
             pointsAwarded = pointsAwarded,
             isKot = isKot,
             isHakemKot = isHakemKot,
-            hokmSuit = hokmSuit,
+            hokmSuit = if (playMode.isNoTrump) null else hokmSuit,
             previousHakem = currentHakem,
-            nextHakem = nextHakem
+            nextHakem = nextHakem,
+            playMode = playMode
         )
     }
 
     /**
      * Sorts a player's hand for crisp visual scanning:
      * Hokm suit placed first (rightmost in RTL visual flow), alternating colors otherwise,
-     * and descending rank (Ace -> 2).
+     * and descending rank strength according to [playMode].
      */
-    fun sortHand(hand: List<Card>, hokmSuit: Suit?): List<Card> {
+    fun sortHand(
+        hand: List<Card>,
+        hokmSuit: Suit?,
+        playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM
+    ): List<Card> {
         val baseOrder = listOf(Suit.SPADES, Suit.HEARTS, Suit.CLUBS, Suit.DIAMONDS)
-        val suitPriority = if (hokmSuit != null) {
-            listOf(hokmSuit) + baseOrder.filter { it != hokmSuit }
+        val effectiveTrump = if (playMode.isNoTrump) null else hokmSuit
+        val suitPriority = if (effectiveTrump != null) {
+            listOf(effectiveTrump) + baseOrder.filter { it != effectiveTrump }
         } else {
             baseOrder
         }
         return hand.sortedWith(
             compareBy<Card> { suitPriority.indexOf(it.suit) }
-                .thenByDescending { it.rank.value }
+                .thenByDescending { cardStrength(it.rank, playMode) }
         )
     }
 }

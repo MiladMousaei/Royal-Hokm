@@ -73,9 +73,10 @@ import com.example.ui.theme.RoyalGold
 import kotlinx.coroutines.delay
 
 /**
- * Maps each of the exactly 12 bespoke 3D luxury reaction stickers to its transparent RGBA PNG drawable.
+ * Maps custom 3D luxury reaction stickers to their transparent RGBA PNG drawables.
+ * Returns null for [ReactionType.MIDDLE_FINGER] which renders as a crisp emoji glyph.
  */
-fun reactionDrawableFor(type: ReactionType): Int = when (type) {
+fun reactionDrawableFor(type: ReactionType): Int? = when (type) {
     ReactionType.LAUGHING -> R.drawable.img_reaction_laughing
     ReactionType.COOL -> R.drawable.img_reaction_cool
     ReactionType.ANGRY -> R.drawable.img_reaction_angry
@@ -84,10 +85,38 @@ fun reactionDrawableFor(type: ReactionType): Int = when (type) {
     ReactionType.LOVE -> R.drawable.img_reaction_love
     ReactionType.APPLAUSE -> R.drawable.img_reaction_applause
     ReactionType.FIRE -> R.drawable.img_reaction_fire
-    ReactionType.HEARTBROKEN -> R.drawable.img_reaction_heartbroken
+    ReactionType.MIDDLE_FINGER -> null
     ReactionType.CROWN -> R.drawable.img_reaction_crown
     ReactionType.CRYING -> R.drawable.img_reaction_crying
     ReactionType.LAUGHING_HARD -> R.drawable.img_reaction_laughing_hard
+}
+
+@Composable
+fun ReactionVisual(
+    reaction: ReactionType,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    val drawableRes = reactionDrawableFor(reaction)
+    if (drawableRes != null) {
+        Image(
+            painter = painterResource(drawableRes),
+            contentDescription = reaction.persianLabel,
+            contentScale = ContentScale.Fit,
+            modifier = modifier.size(size)
+        )
+    } else {
+        Box(
+            modifier = modifier.size(size),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "🖕🏻",
+                fontSize = (size.value * 0.72f).sp,
+                lineHeight = (size.value * 0.85f).sp
+            )
+        }
+    }
 }
 
 /**
@@ -193,11 +222,9 @@ fun ReactionPickerPanel(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Image(
-                                    painter = painterResource(reactionDrawableFor(reaction)),
-                                    contentDescription = reaction.persianLabel,
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.size(38.dp)
+                                ReactionVisual(
+                                    reaction = reaction,
+                                    size = 38.dp
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
@@ -265,11 +292,9 @@ fun FloatingReactionBubble(
                     )
                 )
         )
-        Image(
-            painter = painterResource(reactionDrawableFor(reaction.reaction)),
-            contentDescription = reaction.reaction.persianLabel,
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.size(stickerSize)
+        ReactionVisual(
+            reaction = reaction.reaction,
+            size = stickerSize
         )
     }
 }

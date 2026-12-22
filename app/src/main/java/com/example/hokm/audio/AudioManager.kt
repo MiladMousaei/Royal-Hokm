@@ -71,7 +71,7 @@ class AudioManager(
                     isDuckedBySystem = false
                     val target = targetMusicVolume()
                     applyMusicVolumeSmoothlyLocked(target)
-                    if (pausedByTransientFocusLoss && musicEnabled && appInForeground) {
+                    if (pausedByTransientFocusLoss && musicEnabled && soundEnabled && appInForeground) {
                         pausedByTransientFocusLoss = false
                         runCatching {
                             if (mediaPlayer?.isPlaying == false) mediaPlayer?.start()
@@ -101,6 +101,14 @@ class AudioManager(
 
     @Volatile
     var soundEnabled: Boolean = true
+        set(value) {
+            field = value
+            if (!value) {
+                pauseOrStopMusic(releasePlayer = false)
+            } else if (musicEnabled && appInForeground) {
+                startOrResumeMusic()
+            }
+        }
 
     @Volatile
     var trumpCutSoundEnabled: Boolean = true
@@ -109,7 +117,7 @@ class AudioManager(
     var musicEnabled: Boolean = true
         set(value) {
             field = value
-            if (!value) pauseOrStopMusic(releasePlayer = false) else if (appInForeground) startOrResumeMusic()
+            if (!value) pauseOrStopMusic(releasePlayer = false) else if (soundEnabled && appInForeground) startOrResumeMusic()
         }
 
     @Volatile
@@ -183,7 +191,7 @@ class AudioManager(
             isInGameMode = inGame
             if (isReleased) return
             val target = targetMusicVolume()
-            if (mediaPlayer != null && musicEnabled && appInForeground) {
+            if (mediaPlayer != null && musicEnabled && soundEnabled && appInForeground) {
                 applyMusicVolumeSmoothlyLocked(target)
             } else {
                 volumeFadeJob?.cancel()
@@ -197,7 +205,7 @@ class AudioManager(
 
     fun onForeground() {
         appInForeground = true
-        if (musicEnabled) startOrResumeMusic()
+        if (musicEnabled && soundEnabled) startOrResumeMusic()
     }
 
     fun onBackground() {
@@ -250,7 +258,7 @@ class AudioManager(
     private fun startOrResumeMusic() {
         val ctx = context?.applicationContext ?: return
         synchronized(musicLock) {
-            if (isReleased || !musicEnabled || !appInForeground) return
+            if (isReleased || !musicEnabled || !soundEnabled || !appInForeground) return
             if (!requestMusicAudioFocus()) return
             pausedByTransientFocusLoss = false
 
@@ -286,7 +294,7 @@ class AudioManager(
                 }
                 player.prepare()
                 mediaPlayer = player
-                if (musicEnabled && appInForeground && !isReleased) {
+                if (musicEnabled && soundEnabled && appInForeground && !isReleased) {
                     player.start()
                 }
             }.onFailure {

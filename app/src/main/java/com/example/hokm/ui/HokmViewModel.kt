@@ -40,6 +40,7 @@ import com.example.hokm.engine.GameMode
 import com.example.hokm.engine.GamePhase
 import com.example.hokm.engine.GameState
 import com.example.hokm.engine.HandResult
+import com.example.hokm.engine.HokmPlayMode
 import com.example.hokm.engine.MatchSummary
 import com.example.hokm.engine.PlayerManager
 import com.example.hokm.engine.PlayerSeat
@@ -102,6 +103,7 @@ data class HokmUiState(
     val isActionLocked: Boolean = false,
     val showLastTrickDialog: Boolean = false,
     val showDifficultySheet: Boolean = false,
+    val showWebVersionDialog: Boolean = false,
     val showInGameMenu: Boolean = false,
     val showLeaveRoomConfirm: Boolean = false,
     val matchSummary: MatchSummary? = null,
@@ -464,11 +466,22 @@ class HokmViewModel(
                         btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "انتخاب حکم در این نوبت مجاز نیست"))
                         return
                     }
-                    val suit = runCatching { Suit.valueOf(env.payload.getValue("suit")) }.getOrNull() ?: return
+                    val playMode = HokmPlayMode.fromName(env.payload["playMode"])
+                    val suit = env.payload["suit"]?.takeIf { it.isNotBlank() }?.let {
+                        runCatching { Suit.valueOf(it) }.getOrNull()
+                    }
+                    if (!HostMoveValidator.validateGuestPlayMode(state, senderSeat, playMode, suit)) {
+                        btManager.sendTo(clientId, BtMessageType.ERROR_REJECT, mapOf("reason" to "حالت بازی انتخاب‌شده مجاز نیست"))
+                        return
+                    }
                     audioManager.playHokmSelected()
-                    val next = engine.selectHokm(state, suit)
+                    val next = engine.selectPlayMode(state, playMode, suit)
                     _uiState.update { it.copy(gameState = next) }
-                    flashHokmBanner(suit)
+                    if (!playMode.isNoTrump && suit != null) {
+                        flashHokmBanner(suit)
+                    } else {
+                        showToast("حالت بازی: ${playMode.persianName}")
+                    }
                     persistGame(next)
                     syncHostStateToAllGuests(next)
                     advanceGameFlow()
@@ -493,7 +506,7 @@ class HokmViewModel(
                     }
                     stopTurnTimer()
                     val hokm = state.hokmSuit
-                    val cutEvent = if (hokm != null) {
+                    val cutEvent = if (!state.playMode.isNoTrump && hokm != null) {
                         TrumpCutDetector.detectTrumpCut(
                             trickBeforePlay = state.currentTrick,
                             playedCard = card,
@@ -1009,9 +1022,27 @@ class HokmViewModel(
             )
             BtRoomMode.FOUR_PLAYER_REAL -> listOf(
                 BtRoomPlayer(PlayerSeat.SOUTH, hostName, settings.avatarId, connected = true, isHost = true, playerId = myPlayerId),
-                btSeatMeta[PlayerSeat.WEST] ?: BtRoomPlayer(PlayerSeat.WEST, "در انتظار بازیکن ۲...", 1, connected = false),
-                btSeatMeta[PlayerSeat.NORTH] ?: BtRoomPlayer(PlayerSeat.NORTH, "در انتظار بازیکن ۳...", 3, connected = false),
-                btSeatMeta[PlayerSeat.EAST] ?: BtRoomPlayer(PlayerSeat.EAST, "در انتظار بازیکن ۴...", 4, connected = false)
+                btSeatMeta[PlayerSeat.WEST] ?: BtRoomPlayer(
+                    PlayerSeat.WEST,
+                    if (ui.isBluetoothMatch) "حریف هوشمند" else "در انتظار بازیکن ۲...",
+                    1,
+                    connected = ui.isBluetoothMatch,
+                    isAi = ui.isBluetoothMatch
+                ),
+                btSeatMeta[PlayerSeat.NORTH] ?: BtRoomPlayer(
+                    PlayerSeat.NORTH,
+                    if (ui.isBluetoothMatch) "هم‌تیمی هوشمند" else "در انتظار بازیکن ۳...",
+                    3,
+                    connected = ui.isBluetoothMatch,
+                    isAi = ui.isBluetoothMatch
+                ),
+                btSeatMeta[PlayerSeat.EAST] ?: BtRoomPlayer(
+                    PlayerSeat.EAST,
+                    if (ui.isBluetoothMatch) "حریف هوشمند" else "در انتظار بازیکن ۴...",
+                    4,
+                    connected = ui.isBluetoothMatch,
+                    isAi = ui.isBluetoothMatch
+                )
             )
         }
 
@@ -1023,7 +1054,8 @@ class HokmViewModel(
             players = players,
             roomId = ui.btActiveRoomId,
             targetMatchPoints = ui.btRoomTargetHands,
-            isMatchStarted = ui.isBluetoothMatch
+            isMatchStarted = ui.isBluetoothMatch,
+            enabledSpecialModes = settings.enabledSpecialModes()
         )
         _uiState.update { it.copy(btRoomState = roomState, btOnlineSeats = activeOnlineSeats()) }
         if (ui.btRole == BtLobbyRole.HOST) {
@@ -1035,9 +1067,11 @@ class HokmViewModel(
 
     private fun applyGuestProjection(projected: ProjectedGameSnapshot) {
         val prevHokm = _uiState.value.gameState?.hokmSuit
+        val prevMode = _uiState.value.gameState?.playMode
         val aiSeats = projected.aiReplacedSeats
+        val staticAi = projected.staticAiSeats
         val seatProfiles = PlayerSeat.entries.associateWith { seat ->
-            val isHumanSeat = seat !in aiSeats && (
+            val isHumanSeat = seat !in staticAi && seat !in aiSeats && (
                 projected.roomMode == BtRoomMode.FOUR_PLAYER_REAL ||
                     seat == projected.viewerSeat ||
                     seat == PlayerSeat.SOUTH
@@ -1060,6 +1094,8 @@ class HokmViewModel(
             handNumber = projected.handNumber,
             hakemSeat = projected.hakemSeat,
             hokmSuit = projected.hokmSuit,
+            playMode = projected.playMode,
+            enabledSpecialModes = projected.enabledSpecialModes,
             currentTurn = projected.currentTurn,
             hands = handsMap,
             currentTrick = projected.currentTrick,
@@ -1076,9 +1112,12 @@ class HokmViewModel(
             statusMessage = projected.statusMessage
         )
 
-        if (prevHokm == null && projected.hokmSuit != null) {
+        if (!projected.playMode.isNoTrump && prevHokm == null && projected.hokmSuit != null) {
             audioManager.playHokmSelected()
             flashHokmBanner(projected.hokmSuit)
+        } else if (projected.playMode.isNoTrump && prevMode != projected.playMode && projected.phase == GamePhase.PLAYING) {
+            audioManager.playHokmSelected()
+            showToast("حالت بازی: ${projected.playMode.persianName}")
         }
 
         // Trigger Hakem selection ceremony strictly once per unique eventId (deduped on reconnects/syncs)
@@ -1171,6 +1210,9 @@ class HokmViewModel(
         val discSec = discMap.values.minOrNull() ?: 0
         val discNotice = if (discMap.isNotEmpty()) ReconnectGraceTracker.NOTICE_WAITING_PERSIAN else ui.btReconnectNotice
         val aiSeats = reconnectTracker.allTakenOverSeats()
+        val staticAiSeats = PlayerSeat.entries
+            .filter { state.seatProfiles[it]?.isHuman == false && it !in aiSeats }
+            .toSet()
         val hakemEvt = if (state.phase == GamePhase.CHOOSING_HOKM) lastHostHakemEventId else null
         btSeatToClient.forEach { (seat, clientId) ->
             val projected = ProjectedGameSnapshot.fromHostState(
@@ -1185,7 +1227,8 @@ class HokmViewModel(
                 hakemEventId = hakemEvt,
                 aiReplacedSeats = aiSeats,
                 disconnectedNotice = discNotice,
-                disconnectedCountdownSec = discSec
+                disconnectedCountdownSec = discSec,
+                staticAiSeats = staticAiSeats
             )
             btManager.sendTo(clientId, BtMessageType.GAME_STATE_SYNC, projected.toPayload())
         }
@@ -1362,7 +1405,7 @@ class HokmViewModel(
         }
         val roomState = ui.btRoomState
         if (roomState == null || !roomState.canStartMatch) {
-            showToast("تا تکمیل تمام بازیکنان (${ui.btRoomMode.capacity} نفر) امکان شروع بازی وجود ندارد")
+            showToast("برای شروع بازی حداقل ۲ بازیکن متصل لازم است")
             return
         }
 
@@ -1381,20 +1424,31 @@ class HokmViewModel(
             fourPlayerReal = isFourPlayer
         )
 
+        val aiFallbackProfiles = PlayerManager.buildSeatProfiles(
+            playerName = settings.playerName,
+            playerAvatarId = settings.avatarId,
+            gameMode = GameMode.SINGLE_PLAYER
+        )
+
         val seatProfiles = baseProfiles.toMutableMap().apply {
             put(PlayerSeat.SOUTH, SeatProfile(PlayerSeat.SOUTH, settings.playerName.ifBlank { "بازیکن ۱" }, settings.avatarId, isHuman = true))
             if (isFourPlayer) {
-                // ZERO AI players: Player 1 (SOUTH) & Player 3 (NORTH) vs Player 2 (WEST) & Player 4 (EAST)
+                // Dynamic multiplayer: occupied seats are human phones, empty seats are filled with AI in the exact same team slot.
                 for (seat in listOf(PlayerSeat.WEST, PlayerSeat.NORTH, PlayerSeat.EAST)) {
+                    val isConnectedHuman = seat in btSeatToClient
                     val meta = btSeatMeta[seat]
-                    put(seat, SeatProfile(seat, meta?.name ?: ui.btRoomMode.seatLabel(seat), meta?.avatarId ?: (seat.ordinal % 5), isHuman = true))
+                    if (isConnectedHuman && meta != null) {
+                        put(seat, SeatProfile(seat, meta.name, meta.avatarId, isHuman = true))
+                    } else {
+                        put(seat, aiFallbackProfiles.getValue(seat).copy(isHuman = false))
+                    }
                 }
             } else {
                 // 2P + 2AI: Host (SOUTH) + AI (NORTH) vs Guest (EAST) + AI (WEST)
                 val eastMeta = btSeatMeta[PlayerSeat.EAST]
                 put(PlayerSeat.EAST, SeatProfile(PlayerSeat.EAST, eastMeta?.name ?: "بازیکن ۲", eastMeta?.avatarId ?: 1, isHuman = true))
-                put(PlayerSeat.NORTH, baseProfiles.getValue(PlayerSeat.NORTH).copy(isHuman = false))
-                put(PlayerSeat.WEST, baseProfiles.getValue(PlayerSeat.WEST).copy(isHuman = false))
+                put(PlayerSeat.NORTH, aiFallbackProfiles.getValue(PlayerSeat.NORTH).copy(isHuman = false))
+                put(PlayerSeat.WEST, aiFallbackProfiles.getValue(PlayerSeat.WEST).copy(isHuman = false))
             }
         }
 
@@ -1402,7 +1456,8 @@ class HokmViewModel(
             gameMode = GameMode.BLUETOOTH_MULTIPLAYER,
             difficulty = difficulty,
             targetMatchPoints = ui.btRoomTargetHands,
-            seatProfiles = seatProfiles
+            seatProfiles = seatProfiles,
+            enabledSpecialModes = settings.enabledSpecialModes()
         )
 
         reconnectTracker.reset()
@@ -1551,6 +1606,7 @@ class HokmViewModel(
         when {
             current.showLastTrickDialog -> _uiState.update { it.copy(showLastTrickDialog = false) }
             current.showDifficultySheet -> _uiState.update { it.copy(showDifficultySheet = false) }
+            current.showWebVersionDialog -> _uiState.update { it.copy(showWebVersionDialog = false) }
             current.showLeaveRoomConfirm -> _uiState.update { it.copy(showLeaveRoomConfirm = false) }
             current.showInGameMenu -> _uiState.update { it.copy(showInGameMenu = false) }
             current.currentScreen == AppScreen.BLUETOOTH_LOBBY -> {
@@ -1605,7 +1661,8 @@ class HokmViewModel(
             gameMode = GameMode.SINGLE_PLAYER,
             difficulty = difficulty,
             targetMatchPoints = settings.targetMatchPoints,
-            seatProfiles = profiles
+            seatProfiles = profiles,
+            enabledSpecialModes = settings.enabledSpecialModes()
         )
 
         resetTransientEffectState()
@@ -1684,15 +1741,27 @@ class HokmViewModel(
     }
 
     fun onSelectHokm(suit: Suit) {
+        onSelectPlayMode(HokmPlayMode.NORMAL_HOKM, suit)
+    }
+
+    fun onSelectPlayMode(mode: HokmPlayMode, suit: Suit?) {
         val ui = _uiState.value
         val state = ui.gameState ?: return
         if (ui.isActionLocked || ui.btPausedByDisconnect) return
         if (state.phase != GamePhase.CHOOSING_HOKM) return
 
+        if (mode.isNoTrump && mode !in state.enabledSpecialModes) {
+            showToast("این حالت در تنظیمات فعال نشده است")
+            return
+        }
+        if (!mode.isNoTrump && suit == null) return
+
         if (ui.isBluetoothMatch && ui.btRole == BtLobbyRole.GUEST) {
             if (state.currentTurn != ui.btMySeat) return
             audioManager.playHokmSelected()
-            btManager.send(BtMessageType.CHOOSE_HOKM, mapOf("suit" to suit.name))
+            val payload = mutableMapOf("playMode" to mode.name)
+            if (!mode.isNoTrump && suit != null) payload["suit"] = suit.name
+            btManager.send(BtMessageType.CHOOSE_HOKM, payload)
             _uiState.update { it.copy(isActionLocked = true) }
             return
         }
@@ -1700,9 +1769,13 @@ class HokmViewModel(
         if (!state.isHumanTurn() || (ui.isBluetoothMatch && state.currentTurn != PlayerSeat.SOUTH)) return
 
         audioManager.playHokmSelected()
-        val updated = engine.selectHokm(state, suit)
+        val updated = engine.selectPlayMode(state, mode, suit)
         _uiState.update { it.copy(gameState = updated, selectedCard = null, isActionLocked = true) }
-        flashHokmBanner(suit)
+        if (!mode.isNoTrump && suit != null) {
+            flashHokmBanner(suit)
+        } else {
+            showToast("حالت بازی: ${mode.persianName}")
+        }
         persistGame(updated)
         syncHostStateToAllGuests(updated)
         advanceGameFlow()
@@ -1766,7 +1839,7 @@ class HokmViewModel(
         stopTurnTimer()
         val hokm = state.hokmSuit
         val playingSeat = state.currentTurn
-        val cutEvent = if (hokm != null) {
+        val cutEvent = if (!state.playMode.isNoTrump && hokm != null) {
             TrumpCutDetector.detectTrumpCut(
                 trickBeforePlay = state.currentTrick,
                 playedCard = card,
@@ -1864,7 +1937,11 @@ class HokmViewModel(
 
                     GamePhase.CHOOSING_HOKM -> {
                         val aiTaken = if (isBtHost) reconnectTracker.allTakenOverSeats() else emptySet()
-                        if (isBtHost && state.currentTurn in remoteSeats && state.currentTurn !in aiTaken) {
+                        val isRemoteHumanTurn = isBtHost &&
+                            state.currentTurn in remoteSeats &&
+                            state.seatProfiles[state.currentTurn]?.isHuman == true &&
+                            state.currentTurn !in aiTaken
+                        if (isRemoteHumanTurn) {
                             _uiState.update { it.copy(isActionLocked = true) }
                             syncHostStateToAllGuests(state)
                             break
@@ -1901,7 +1978,11 @@ class HokmViewModel(
 
                     GamePhase.PLAYING -> {
                         val aiTaken = if (isBtHost) reconnectTracker.allTakenOverSeats() else emptySet()
-                        if (isBtHost && state.currentTurn in remoteSeats && state.currentTurn !in aiTaken) {
+                        val isRemoteHumanTurn = isBtHost &&
+                            state.currentTurn in remoteSeats &&
+                            state.seatProfiles[state.currentTurn]?.isHuman == true &&
+                            state.currentTurn !in aiTaken
+                        if (isRemoteHumanTurn) {
                             _uiState.update { it.copy(isActionLocked = true) }
                             if (state.currentTurn !in _uiState.value.btDisconnectedSeats) {
                                 startTurnTimer(state.currentTurn)
@@ -1917,12 +1998,13 @@ class HokmViewModel(
                             if (isBtHost) syncHostStateToAllGuests(state)
                             break
                         } else {
-                            // Only reached when seat is an AI (or after authoritative 30s AI takeover)
+                            // Only reached when seat is an AI (empty multiplayer slot or post-30s AI takeover)
                             stopTurnTimer()
                             _uiState.update { it.copy(isActionLocked = true) }
                             delay(anim.aiThinkBaseMs + Random.nextLong(anim.aiThinkVarianceMs))
 
-                            val hokm = state.hokmSuit ?: break
+                            val hokm = state.hokmSuit
+                            if (!state.playMode.isNoTrump && hokm == null) break
                             val seat = state.currentTurn
                             val chosenCard = aiEngine.chooseCard(
                                 seat = seat,
@@ -1933,20 +2015,23 @@ class HokmViewModel(
                                 difficulty = state.difficulty,
                                 teamTricks = state.teamTricks(seat.team),
                                 opponentTricks = state.teamTricks(seat.team.opponent()),
-                                hakemSeat = state.hakemSeat
+                                hakemSeat = state.hakemSeat,
+                                playMode = state.playMode
                             )
-                            val cutEvent = TrumpCutDetector.detectTrumpCut(
-                                trickBeforePlay = state.currentTrick,
-                                playedCard = chosenCard,
-                                seat = seat,
-                                hokmSuit = hokm,
-                                eventId = TrumpCutDetector.buildEventId(
-                                    handNumber = state.handNumber,
-                                    trickNumber = state.completedTricks.size + 1,
+                            val cutEvent = if (!state.playMode.isNoTrump && hokm != null) {
+                                TrumpCutDetector.detectTrumpCut(
+                                    trickBeforePlay = state.currentTrick,
+                                    playedCard = chosenCard,
                                     seat = seat,
-                                    card = chosenCard
+                                    hokmSuit = hokm,
+                                    eventId = TrumpCutDetector.buildEventId(
+                                        handNumber = state.handNumber,
+                                        trickNumber = state.completedTricks.size + 1,
+                                        seat = seat,
+                                        card = chosenCard
+                                    )
                                 )
-                            )
+                            } else null
                             val next = engine.playCard(state, seat, chosenCard) ?: break
                             if (cutEvent != null) {
                                 lastHostTrumpCutEvent = cutEvent
@@ -1966,7 +2051,8 @@ class HokmViewModel(
                     GamePhase.TRICK_COMPLETE -> {
                         _uiState.update { it.copy(isActionLocked = true, trickWinnerFlashSeat = state.lastTrickWinner) }
                         val winnerTeam = state.lastTrickWinner?.team ?: Team.TEAM_A
-                        audioManager.playTrickWin(winnerTeam == Team.TEAM_A)
+                        val myTeam = if (_uiState.value.isBluetoothMatch) _uiState.value.btMySeat.team else Team.TEAM_A
+                        audioManager.playTrickWin(winnerTeam == myTeam)
                         syncHostStateToAllGuests(state)
                         delay(anim.trickHoldMs)
                         _uiState.update { it.copy(isSweepingTrick = true) }
@@ -2035,7 +2121,8 @@ class HokmViewModel(
             handHistory = state.handHistory,
             matchStartTimeMillis = state.matchStartTimeMillis
         )
-        audioManager.playRoundComplete(summary.winnerTeam == Team.TEAM_A)
+        val myTeam = if (_uiState.value.isBluetoothMatch) _uiState.value.btMySeat.team else Team.TEAM_A
+        audioManager.playRoundComplete(summary.winnerTeam == myTeam)
         _uiState.update { it.copy(matchSummary = summary, isActionLocked = false) }
         if (!matchRecordedForCurrentGame) {
             matchRecordedForCurrentGame = true
@@ -2054,6 +2141,11 @@ class HokmViewModel(
     fun toggleDifficultySheet(show: Boolean) {
         audioManager.playTap()
         _uiState.update { it.copy(showDifficultySheet = show) }
+    }
+
+    fun toggleWebVersionDialog(show: Boolean) {
+        audioManager.playTap()
+        _uiState.update { it.copy(showWebVersionDialog = show) }
     }
 
     fun toggleInGameMenu(show: Boolean) {
@@ -2327,6 +2419,39 @@ class HokmViewModel(
         viewModelScope.launch { settingsStore.setReducedMotionEnabled(next) }
     }
 
+    fun toggleEnableNers() {
+        audioManager.playTap()
+        val next = !settingsState.value.enableNers
+        viewModelScope.launch {
+            settingsStore.setEnableNers(next)
+            if (_uiState.value.btRole == BtLobbyRole.HOST && !_uiState.value.isBluetoothMatch) {
+                rebuildAndBroadcastRoomState()
+            }
+        }
+    }
+
+    fun toggleEnableAceNers() {
+        audioManager.playTap()
+        val next = !settingsState.value.enableAceNers
+        viewModelScope.launch {
+            settingsStore.setEnableAceNers(next)
+            if (_uiState.value.btRole == BtLobbyRole.HOST && !_uiState.value.isBluetoothMatch) {
+                rebuildAndBroadcastRoomState()
+            }
+        }
+    }
+
+    fun toggleEnableSers() {
+        audioManager.playTap()
+        val next = !settingsState.value.enableSers
+        viewModelScope.launch {
+            settingsStore.setEnableSers(next)
+            if (_uiState.value.btRole == BtLobbyRole.HOST && !_uiState.value.isBluetoothMatch) {
+                rebuildAndBroadcastRoomState()
+            }
+        }
+    }
+
     // --- In-Game 3D Emoji Reactions (Purely Cosmetic, 2s Anti-Spam Cooldown) ---
     fun toggleReactionPicker(show: Boolean) {
         audioManager.playTap()
@@ -2476,10 +2601,11 @@ class HokmViewModel(
             val first = seenHandResultEventIds.iterator().next()
             seenHandResultEventIds.remove(first)
         }
+        val myTeam = if (_uiState.value.isBluetoothMatch) _uiState.value.btMySeat.team else Team.TEAM_A
         when {
             result.isHakemKot -> audioManager.playHakemKot()
             result.isKot -> audioManager.playKot()
-            else -> audioManager.playRoundComplete(result.winnerTeam == Team.TEAM_A)
+            else -> audioManager.playRoundComplete(result.winnerTeam == myTeam)
         }
     }
 

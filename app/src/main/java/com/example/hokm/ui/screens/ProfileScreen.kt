@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -71,6 +72,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.hokm.data.AvatarStorageManager
+import com.example.hokm.engine.AvatarOption
 import com.example.hokm.engine.PlayerManager
 import com.example.hokm.engine.toPersianDigits
 import com.example.hokm.ui.components.AvatarBadge
@@ -121,9 +123,26 @@ fun ProfileScreen(
         }
     }
     var pendingCropBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var pendingRenameAvatar by remember { mutableStateOf<AvatarOption?>(null) }
     var photoStatusMsg by remember { mutableStateOf<String?>(null) }
     val hasCustomPhoto = !customAvatarPath.isNullOrBlank()
     val currentPreset = PlayerManager.avatarById(avatarId)
+    val presetNames = remember { PlayerManager.avatarOptions.map { it.persianName }.toSet() }
+
+    fun handleSelectPresetAvatar(av: AvatarOption) {
+        if (hasCustomPhoto) {
+            AvatarStorageManager.deleteCustomAvatar(context, customAvatarPath)
+        }
+        onSelectPresetAvatar(av.id)
+        val trimmed = nameInput.trim()
+        if (trimmed.isEmpty() || trimmed in presetNames) {
+            hasUserEditedName = true
+            nameInput = av.persianName
+            onNameChanged(av.persianName)
+        } else if (trimmed != av.persianName) {
+            pendingRenameAvatar = av
+        }
+    }
 
     // Play Policy compliant zero-permission Android Photo Picker
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -401,12 +420,7 @@ fun ProfileScreen(
                                 name = av.persianName,
                                 title = av.title,
                                 isSelected = !hasCustomPhoto && av.id == avatarId,
-                                onClick = {
-                                    if (hasCustomPhoto) {
-                                        AvatarStorageManager.deleteCustomAvatar(context, customAvatarPath)
-                                    }
-                                    onSelectPresetAvatar(av.id)
-                                },
+                                onClick = { handleSelectPresetAvatar(av) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -422,12 +436,7 @@ fun ProfileScreen(
                                 name = av.persianName,
                                 title = av.title,
                                 isSelected = !hasCustomPhoto && av.id == avatarId,
-                                onClick = {
-                                    if (hasCustomPhoto) {
-                                        AvatarStorageManager.deleteCustomAvatar(context, customAvatarPath)
-                                    }
-                                    onSelectPresetAvatar(av.id)
-                                },
+                                onClick = { handleSelectPresetAvatar(av) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -435,6 +444,60 @@ fun ProfileScreen(
                 }
             }
         }
+    }
+
+    val renameTarget = pendingRenameAvatar
+    if (renameTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingRenameAvatar = null },
+            containerColor = EmeraldSurface,
+            titleContentColor = GoldHighlight,
+            textContentColor = IvoryText,
+            modifier = Modifier.testTag("profile_rename_confirm_dialog"),
+            title = {
+                Text(
+                    text = "تغییر نام بازیکن؟",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = GoldHighlight
+                )
+            },
+            text = {
+                Text(
+                    text = "آیا می‌خواهید نام فعلی «${nameInput.trim()}» با نام این شخصیت «${renameTarget.persianName}» جایگزین شود؟",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = IvoryText
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        hasUserEditedName = true
+                        nameInput = renameTarget.persianName
+                        onNameChanged(renameTarget.persianName)
+                        pendingRenameAvatar = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalGold,
+                        contentColor = ObsidianGreen
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(48.dp).testTag("profile_rename_confirm_yes")
+                ) {
+                    Text("بله، جایگزین شود", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { pendingRenameAvatar = null },
+                    border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(48.dp).testTag("profile_rename_confirm_no")
+                ) {
+                    Text("خیر، نام فعلی بماند", color = GoldHighlight)
+                }
+            }
+        )
     }
 
     // --- Interactive Circular Pan/Zoom Crop Dialog ---

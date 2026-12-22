@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Settings
@@ -54,7 +55,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +78,7 @@ import com.example.hokm.engine.Card
 import com.example.hokm.engine.Difficulty
 import com.example.hokm.engine.GameState
 import com.example.hokm.engine.HandResult
+import com.example.hokm.engine.HokmPlayMode
 import com.example.hokm.engine.MatchSummary
 import kotlin.math.PI
 import kotlin.math.cos
@@ -239,7 +243,7 @@ fun LastTrickDialog(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     PlayingCardView(
                         card = play.card,
-                        isHokm = play.card.suit == state.hokmSuit,
+                        isHokm = !state.playMode.isNoTrump && play.card.suit == state.hokmSuit,
                         isWinningGlow = isWinner,
                         modifier = Modifier.width(62.dp)
                     )
@@ -326,13 +330,25 @@ fun HokmSelectionOverlay(
     handFive: List<Card>,
     hakemName: String,
     onSelectSuit: (Suit) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabledSpecialModes: Set<HokmPlayMode> = emptySet(),
+    onSelectPlayMode: (HokmPlayMode, Suit?) -> Unit = { mode, suit ->
+        if (!mode.isNoTrump && suit != null) onSelectSuit(suit)
+    }
 ) {
+    val availableSpecialModes = remember(enabledSpecialModes) {
+        HokmPlayMode.SPECIAL_MODES.filter { it in enabledSpecialModes }
+    }
+    var selectedMode by remember(availableSpecialModes) {
+        mutableStateOf(HokmPlayMode.NORMAL_HOKM)
+    }
+    val suitsDisabled = selectedMode.isNoTrump
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .widthIn(max = 360.dp)
-            .padding(horizontal = 16.dp),
+            .widthIn(max = 372.dp)
+            .padding(horizontal = 14.dp),
         shape = RoundedCornerShape(24.dp),
         color = EmeraldSurface.copy(alpha = 0.96f),
         border = BorderStroke(1.6.dp, Brush.linearGradient(listOf(GoldHighlight, RoyalGold, GoldDeep))),
@@ -351,18 +367,70 @@ fun HokmSelectionOverlay(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "خال حکم را انتخاب کنید",
+                    text = if (suitsDisabled) "تأیید حالت ${selectedMode.persianName}" else "خال حکم را انتخاب کنید",
                     style = MaterialTheme.typography.headlineMedium,
                     color = GoldHighlight
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "$hakemName، با توجه به ۵ کارت اول حکم را تعیین کنید",
+                text = if (suitsDisabled) {
+                    val rankSummary = when (selectedMode) {
+                        HokmPlayMode.NERS -> "۲ قوی‌ترین تا آس ضعیف‌ترین"
+                        HokmPlayMode.ACE_NERS -> "آس قوی‌ترین، سپس ۲ تا شاه"
+                        HokmPlayMode.SERS -> "آس قوی‌ترین تا ۲ ضعیف‌ترین"
+                        HokmPlayMode.NORMAL_HOKM -> ""
+                    }
+                    "حالت «${selectedMode.persianName}» بدون حکم است • $rankSummary"
+                } else {
+                    "$hakemName، با توجه به ۵ کارت اول حکم را تعیین کنید"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = IvoryTextMuted,
                 textAlign = TextAlign.Center
             )
+
+            if (availableSpecialModes.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("hokm_mode_selector_row"),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val modes = listOf(HokmPlayMode.NORMAL_HOKM) + availableSpecialModes
+                    modes.forEach { mode ->
+                        val isSelected = selectedMode == mode
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("hokm_mode_${mode.name.lowercase()}"),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) RoyalGold else DeepEmerald,
+                            border = BorderStroke(
+                                width = if (isSelected) 1.4.dp else 0.8.dp,
+                                color = if (isSelected) GoldHighlight else RoyalGold.copy(alpha = 0.35f)
+                            ),
+                            onClick = { selectedMode = mode }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (mode == HokmPlayMode.NORMAL_HOKM) "حکم عادی" else mode.shortBadge,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isSelected) ObsidianGreen else IvoryText,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Spacer(modifier = Modifier.height(14.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -376,13 +444,22 @@ fun HokmSelectionOverlay(
                             .height(92.dp)
                             .testTag("hokm_choice_${suit.name.lowercase()}"),
                         shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFFFCF9F0),
+                        color = if (suitsDisabled) Color(0xFF9EA59E).copy(alpha = 0.35f) else Color(0xFFFCF9F0),
                         border = BorderStroke(
-                            width = if (count >= 2) 2.dp else 1.dp,
-                            color = if (count >= 2) RoyalGold else Color(0xFFD3C7A9)
+                            width = if (!suitsDisabled && count >= 2) 2.dp else 1.dp,
+                            color = when {
+                                suitsDisabled -> IvoryTextMuted.copy(alpha = 0.25f)
+                                count >= 2 -> RoyalGold
+                                else -> Color(0xFFD3C7A9)
+                            }
                         ),
-                        shadowElevation = 6.dp,
-                        onClick = { onSelectSuit(suit) }
+                        shadowElevation = if (suitsDisabled) 0.dp else 6.dp,
+                        enabled = !suitsDisabled,
+                        onClick = {
+                            if (!suitsDisabled) {
+                                onSelectPlayMode(HokmPlayMode.NORMAL_HOKM, suit)
+                            }
+                        }
                     ) {
                         Column(
                             modifier = Modifier
@@ -399,16 +476,38 @@ fun HokmSelectionOverlay(
                             Text(
                                 text = suit.persianName,
                                 style = MaterialTheme.typography.labelMedium,
-                                color = suit.displayColor(onDarkBackground = false),
+                                color = if (suitsDisabled) IvoryTextMuted else suit.displayColor(onDarkBackground = false),
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 text = "${count.toPersianDigits()} کارت",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF605B4E)
+                                color = if (suitsDisabled) IvoryTextMuted.copy(alpha = 0.7f) else Color(0xFF605B4E)
                             )
                         }
                     }
+                }
+            }
+
+            if (suitsDisabled) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Button(
+                    onClick = { onSelectPlayMode(selectedMode, null) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("hokm_confirm_special_mode_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalGold,
+                        contentColor = ObsidianGreen
+                    )
+                ) {
+                    Text(
+                        text = "تأیید حالت ${selectedMode.persianName}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }
@@ -423,16 +522,21 @@ fun HandCompleteOverlay(
     targetPoints: Int,
     nextHakemName: String,
     reducedMotion: Boolean = false,
+    viewerTeam: Team = Team.TEAM_A,
     onContinue: () -> Unit
 ) {
     // Strictly driven by verified HandResult flags (never text parsing)
     val isHakemKot = result.isHakemKot
     val isKot = result.isKot && !result.isHakemKot
     val isSpecialKot = isHakemKot || isKot
-    val weWon = result.winnerTeam == Team.TEAM_A
+    val weWon = result.winnerTeam == viewerTeam
+    val myTricks = if (viewerTeam == Team.TEAM_A) result.tricksTeamA else result.tricksTeamB
+    val oppTricks = if (viewerTeam == Team.TEAM_A) result.tricksTeamB else result.tricksTeamA
+    val myScore = if (viewerTeam == Team.TEAM_A) scoreTeamA else scoreTeamB
+    val oppScore = if (viewerTeam == Team.TEAM_A) scoreTeamB else scoreTeamA
     val winnerLabel = if (weWon) "تیم شما (ما)" else "تیم حریف"
-    val winnerTricks = if (weWon) result.tricksTeamA else result.tricksTeamB
-    val loserTricks = if (weWon) result.tricksTeamB else result.tricksTeamA
+    val winnerTricks = if (weWon) myTricks else oppTricks
+    val loserTricks = if (weWon) oppTricks else myTricks
 
     val cardScale = remember(result.handNumber) { Animatable(if (reducedMotion) 1f else 0.86f) }
     LaunchedEffect(result.handNumber, reducedMotion) {
@@ -622,6 +726,7 @@ fun HandCompleteOverlay(
                     text = when {
                         isHakemKot -> "تیم حاکم بدون گرفتن دست شکست خورد."
                         isKot -> "یک تیم هیچ دستی برنده نشد."
+                        result.playMode.isNoTrump -> "دست ${result.handNumber.toPersianDigits()} (${result.playMode.persianName}) • برنده: $winnerLabel"
                         else -> "دست ${result.handNumber.toPersianDigits()} • برنده: $winnerLabel"
                     },
                     style = MaterialTheme.typography.bodySmall,
@@ -677,8 +782,8 @@ fun HandCompleteOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    ScoreColumn("تیم شما", result.tricksTeamA, scoreTeamA, targetPoints, weWon)
-                    ScoreColumn("تیم حریف", result.tricksTeamB, scoreTeamB, targetPoints, !weWon)
+                    ScoreColumn("تیم شما", myTricks, myScore, targetPoints, weWon)
+                    ScoreColumn("تیم حریف", oppTricks, oppScore, targetPoints, !weWon)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
@@ -709,10 +814,14 @@ fun HandCompleteOverlay(
 @Composable
 fun MatchCompleteOverlay(
     summary: MatchSummary,
+    viewerTeam: Team = Team.TEAM_A,
     onPlayAgain: () -> Unit,
     onBackToMenu: () -> Unit
 ) {
-    val weWon = summary.winnerTeam == Team.TEAM_A
+    val weWon = summary.winnerTeam == viewerTeam
+    val myScore = if (viewerTeam == Team.TEAM_A) summary.teamAScore else summary.teamBScore
+    val oppScore = if (viewerTeam == Team.TEAM_A) summary.teamBScore else summary.teamAScore
+    val myKots = if (viewerTeam == Team.TEAM_A) summary.kotsByTeamA else summary.kotsByTeamB
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -761,8 +870,8 @@ fun MatchCompleteOverlay(
                         .padding(vertical = 14.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
-                    SummaryStat("تیم شما", summary.teamAScore.toPersianDigits(), if (weWon) SuccessEmerald else IvoryText)
-                    SummaryStat("تیم حریف", summary.teamBScore.toPersianDigits(), if (!weWon) DangerRed else IvoryText)
+                    SummaryStat("تیم شما", myScore.toPersianDigits(), if (weWon) SuccessEmerald else IvoryText)
+                    SummaryStat("تیم حریف", oppScore.toPersianDigits(), if (!weWon) DangerRed else IvoryText)
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(
@@ -770,7 +879,7 @@ fun MatchCompleteOverlay(
                     horizontalArrangement = Arrangement.SpaceEvenly
                 ) {
                     SummaryStat("دست‌ها", summary.handsPlayed.toPersianDigits(), GoldHighlight)
-                    SummaryStat("کت‌ها", summary.kotsByTeamA.toPersianDigits(), GoldHighlight)
+                    SummaryStat("کت‌ها", myKots.toPersianDigits(), GoldHighlight)
                     SummaryStat("زمان", ScoreManager.formatDurationPersian(summary.durationSeconds), IvoryText)
                 }
                 Spacer(modifier = Modifier.height(22.dp))
@@ -852,5 +961,68 @@ private fun SummaryStat(label: String, value: String, valueColor: Color) {
             color = valueColor
         )
         Text(label, style = MaterialTheme.typography.labelSmall, color = IvoryTextMuted)
+    }
+}
+
+@Composable
+fun WebVersionDialog(
+    onDismiss: () -> Unit
+) {
+    LuxuryDialogFrame(
+        title = "نسخه وب",
+        onDismiss = onDismiss,
+        modifier = Modifier.testTag("web_version_dialog")
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(CircleShape)
+                    .background(RoyalGold.copy(alpha = 0.16f))
+                    .border(1.2.dp, RoyalGold.copy(alpha = 0.65f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Language,
+                    contentDescription = "نسخه وب",
+                    tint = GoldHighlight,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+            Text(
+                text = "نسخه وب HOKM ROYALE در حال توسعه است.",
+                style = MaterialTheme.typography.titleMedium,
+                color = GoldHighlight,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "به‌زودی می‌توانید بدون نصب بازی و از طریق مرورگر، با دوستان خود بازی کنید.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = IvoryTextMuted,
+                textAlign = TextAlign.Center,
+                lineHeight = 22.sp
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RoyalGold,
+                    contentColor = ObsidianGreen
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("web_version_ok_button")
+            ) {
+                Text("متوجه شدم", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }

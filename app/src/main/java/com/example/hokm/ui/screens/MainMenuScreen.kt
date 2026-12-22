@@ -31,10 +31,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
@@ -91,12 +91,12 @@ fun MainMenuScreen(
     onContinueSavedGame: () -> Unit,
     onOpenBluetooth: () -> Unit,
     onOpenRules: () -> Unit = {},
-    onPickDifficulty: () -> Unit,
+    onPickDifficulty: () -> Unit = {},
+    onOpenWebVersion: () -> Unit = {},
     onOpenProfile: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenAbout: () -> Unit
 ) {
-    val currentDifficulty = settings.difficulty
     val crestGlowAlpha = if (settings.reducedMotionEnabled) {
         0.30f
     } else {
@@ -169,26 +169,28 @@ fun MainMenuScreen(
 
                     Surface(
                         shape = RoundedCornerShape(24.dp),
-                        color = EmeraldSurface.copy(alpha = 0.86f),
-                        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.42f)),
-                        onClick = onPickDifficulty,
-                        modifier = Modifier.testTag("menu_difficulty_chip")
+                        color = EmeraldSurface.copy(alpha = 0.90f),
+                        border = BorderStroke(1.2.dp, RoyalGold.copy(alpha = 0.62f)),
+                        shadowElevation = 6.dp,
+                        onClick = onOpenWebVersion,
+                        modifier = Modifier.testTag("menu_web_version_button")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.Psychology,
-                                contentDescription = "سطح هوش مصنوعی",
+                                imageVector = Icons.Rounded.Language,
+                                contentDescription = "نسخه وب",
                                 tint = GoldHighlight,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = currentDifficulty.persianName,
+                                text = "نسخه وب",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = IvoryText
+                                color = GoldHighlight,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }

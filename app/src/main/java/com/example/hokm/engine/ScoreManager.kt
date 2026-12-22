@@ -8,7 +8,10 @@ data class MatchSummary(
     val handsWonByTeamA: Int,
     val kotsByTeamA: Int,
     val hakemKotsByTeamA: Int,
-    val durationSeconds: Long
+    val durationSeconds: Long,
+    val handsWonByTeamB: Int = 0,
+    val kotsByTeamB: Int = 0,
+    val hakemKotsByTeamB: Int = 0
 )
 
 /**
@@ -34,7 +37,10 @@ object ScoreManager {
             handsWonByTeamA = handHistory.count { it.winnerTeam == Team.TEAM_A },
             kotsByTeamA = handHistory.count { it.winnerTeam == Team.TEAM_A && it.isKot },
             hakemKotsByTeamA = handHistory.count { it.winnerTeam == Team.TEAM_A && it.isHakemKot },
-            durationSeconds = durationSec
+            durationSeconds = durationSec,
+            handsWonByTeamB = handHistory.count { it.winnerTeam == Team.TEAM_B },
+            kotsByTeamB = handHistory.count { it.winnerTeam == Team.TEAM_B && it.isKot },
+            hakemKotsByTeamB = handHistory.count { it.winnerTeam == Team.TEAM_B && it.isHakemKot }
         )
     }
 

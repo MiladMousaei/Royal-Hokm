@@ -81,11 +81,13 @@ import com.example.hokm.engine.Card
 import com.example.hokm.engine.GameMode
 import com.example.hokm.engine.GamePhase
 import com.example.hokm.engine.GameState
+import com.example.hokm.engine.HokmPlayMode
 import com.example.hokm.engine.PlayedCard
 import com.example.hokm.engine.PlayerSeat
 import com.example.hokm.engine.ReactionType
 import com.example.hokm.engine.RuleEngine
 import com.example.hokm.engine.Suit
+import com.example.hokm.engine.Team
 import com.example.hokm.engine.TurnTimerState
 import com.example.hokm.engine.toPersianDigits
 import com.example.hokm.ui.AnimationController
@@ -127,6 +129,9 @@ fun GameTableScreen(
     onCardTap: (Card) -> Unit,
     onCardSwipeUp: (Card) -> Unit,
     onSelectHokm: (Suit) -> Unit,
+    onSelectPlayMode: (HokmPlayMode, Suit?) -> Unit = { mode, suit ->
+        if (!mode.isNoTrump && suit != null) onSelectHokm(suit)
+    },
     onToggleMute: () -> Unit,
     onOpenPauseMenu: () -> Unit,
     onOpenLastTrick: () -> Unit,
@@ -199,6 +204,7 @@ fun GameTableScreen(
             // --- TOP HUD BAR ---
             GameTopHud(
                 state = state,
+                viewerTeam = viewerSeat.team,
                 soundEnabled = soundEnabled,
                 hasLastTrick = state.lastCompletedTrick != null,
                 isReactionPickerOpen = uiState.showReactionPicker,
@@ -401,7 +407,9 @@ fun GameTableScreen(
                 HokmSelectionOverlay(
                     handFive = bottomHand,
                     hakemName = state.seatName(state.hakemSeat),
-                    onSelectSuit = onSelectHokm
+                    onSelectSuit = onSelectHokm,
+                    enabledSpecialModes = state.enabledSpecialModes,
+                    onSelectPlayMode = onSelectPlayMode
                 )
             }
 
@@ -489,7 +497,7 @@ fun GameTableScreen(
                 // Fanned Interactive Playing Card Hand
                 HumanHandFan(
                     cards = bottomHand,
-                    hokmSuit = state.hokmSuit,
+                    hokmSuit = if (state.playMode.isNoTrump) null else state.hokmSuit,
                     legalMoves = legalMoves,
                     isInteractive = isHumanPlaying,
                     selectedCard = uiState.selectedCard,
@@ -610,6 +618,7 @@ fun GameTableScreen(
                     targetPoints = state.targetMatchPoints,
                     nextHakemName = state.seatName(state.hakemSeat),
                     reducedMotion = reducedMotion,
+                    viewerTeam = viewerSeat.team,
                     onContinue = onStartNextHand
                 )
             }
@@ -618,6 +627,7 @@ fun GameTableScreen(
             if (state.phase == GamePhase.MATCH_COMPLETE && uiState.matchSummary != null) {
                 MatchCompleteOverlay(
                     summary = uiState.matchSummary,
+                    viewerTeam = viewerSeat.team,
                     onPlayAgain = onPlayAgain,
                     onBackToMenu = onBackToMenu
                 )
@@ -689,6 +699,7 @@ fun GameTableScreen(
 @Composable
 private fun GameTopHud(
     state: GameState,
+    viewerTeam: Team = Team.TEAM_A,
     soundEnabled: Boolean,
     hasLastTrick: Boolean,
     isReactionPickerOpen: Boolean,
@@ -698,6 +709,13 @@ private fun GameTopHud(
     onToggleReactionPicker: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val myTeam = viewerTeam
+    val opponentTeam = viewerTeam.opponent()
+    val myTricks = state.teamTricks(myTeam)
+    val myScore = state.teamScore(myTeam)
+    val oppTricks = state.teamTricks(opponentTeam)
+    val oppScore = state.teamScore(opponentTeam)
+
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(20.dp),
@@ -725,7 +743,7 @@ private fun GameTopHud(
                 )
             }
 
-            // Team Score & Live Tricks Pill
+            // Team Score & Live Tricks Pill (strictly relative to viewerTeam)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -733,56 +751,82 @@ private fun GameTopHud(
             ) {
                 TeamScoreBlock(
                     label = "ما",
-                    tricks = state.tricksTeamA,
-                    matchScore = state.scoreTeamA,
+                    tricks = myTricks,
+                    matchScore = myScore,
                     accent = SuccessEmerald,
+                    testTag = "hud_my_team_score",
                     modifier = Modifier.weight(1f)
                 )
 
-                // Center Hokm Suit Crest
+                // Center Hokm Suit or Special Mode Crest
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (state.hokmSuit != null) Color(0xFFFCF9F0) else DeepEmerald,
+                    color = when {
+                        state.playMode.isNoTrump -> DeepEmerald
+                        state.hokmSuit != null -> Color(0xFFFCF9F0)
+                        else -> DeepEmerald
+                    },
                     border = BorderStroke(1.3.dp, RoyalGold),
-                    modifier = Modifier.width(50.dp)
+                    modifier = Modifier
+                        .width(if (state.playMode.isNoTrump) 58.dp else 50.dp)
+                        .testTag("hud_hokm_crest")
                 ) {
                     Column(
-                        modifier = Modifier.padding(vertical = 4.dp, horizontal = 4.dp),
+                        modifier = Modifier.padding(vertical = 4.dp, horizontal = 3.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (state.hokmSuit != null) {
-                            SuitVectorIcon(
-                                suit = state.hokmSuit,
-                                color = state.hokmSuit.displayColor(onDarkBackground = false),
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = state.hokmSuit.persianName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = state.hokmSuit.displayColor(onDarkBackground = false),
-                                fontWeight = FontWeight.Bold
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.WorkspacePremium,
-                                contentDescription = "در انتظار حکم",
-                                tint = RoyalGold,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "حکم",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = GoldHighlight
-                            )
+                        when {
+                            state.playMode.isNoTrump -> {
+                                Text(
+                                    text = state.playMode.shortBadge,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GoldHighlight,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "بی‌حکم",
+                                    fontSize = 9.sp,
+                                    color = IvoryTextMuted,
+                                    maxLines = 1
+                                )
+                            }
+                            state.hokmSuit != null -> {
+                                SuitVectorIcon(
+                                    suit = state.hokmSuit,
+                                    color = state.hokmSuit.displayColor(onDarkBackground = false),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = state.hokmSuit.persianName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = state.hokmSuit.displayColor(onDarkBackground = false),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.Rounded.WorkspacePremium,
+                                    contentDescription = "در انتظار حکم",
+                                    tint = RoyalGold,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "حکم",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = GoldHighlight
+                                )
+                            }
                         }
                     }
                 }
 
                 TeamScoreBlock(
                     label = "حریف",
-                    tricks = state.tricksTeamB,
-                    matchScore = state.scoreTeamB,
+                    tricks = oppTricks,
+                    matchScore = oppScore,
                     accent = Color(0xFFFF7B7B),
+                    testTag = "hud_opponent_team_score",
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -834,10 +878,11 @@ private fun TeamScoreBlock(
     tricks: Int,
     matchScore: Int,
     accent: Color,
+    testTag: String = "",
     modifier: Modifier = Modifier
 ) {
     Column(
-        modifier = modifier,
+        modifier = if (testTag.isNotEmpty()) modifier.testTag(testTag) else modifier,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
@@ -1108,7 +1153,7 @@ private fun CenterTrickArena(
 
                     PlayingCardView(
                         card = played.card,
-                        isHokm = played.card.suit == state.hokmSuit,
+                        isHokm = !state.playMode.isNoTrump && played.card.suit == state.hokmSuit,
                         isWinningGlow = isWinnerCard,
                         elevation = if (isWinnerCard) 16.dp else 8.dp,
                         modifier = Modifier

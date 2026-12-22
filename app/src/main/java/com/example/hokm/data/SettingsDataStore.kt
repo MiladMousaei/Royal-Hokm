@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.hokm.engine.Difficulty
+import com.example.hokm.engine.HokmPlayMode
 import com.example.hokm.engine.ScoreManager
 import com.example.ui.theme.CardBackTheme
 import com.example.ui.theme.CardTheme
@@ -39,10 +40,19 @@ data class AppSettings(
     val hapticFeedbackEnabled: Boolean = true,
     val trumpCutSoundEnabled: Boolean = true,
     val animationIntensity: Float = 1.0f,
-    val reducedMotionEnabled: Boolean = false
+    val reducedMotionEnabled: Boolean = false,
+    val enableNers: Boolean = false,
+    val enableAceNers: Boolean = false,
+    val enableSers: Boolean = false
 ) {
     val difficulty: Difficulty
         get() = runCatching { Difficulty.valueOf(difficultyName) }.getOrDefault(Difficulty.MEDIUM)
+
+    fun enabledSpecialModes(): Set<HokmPlayMode> = buildSet {
+        if (enableNers) add(HokmPlayMode.NERS)
+        if (enableAceNers) add(HokmPlayMode.ACE_NERS)
+        if (enableSers) add(HokmPlayMode.SERS)
+    }
 }
 
 /**
@@ -68,6 +78,9 @@ class SettingsDataStore(private val context: Context) {
         val TRUMP_CUT_SOUND = booleanPreferencesKey("trump_cut_sound_enabled")
         val ANIMATION_INTENSITY = floatPreferencesKey("animation_intensity")
         val REDUCED_MOTION = booleanPreferencesKey("reduced_motion_enabled")
+        val ENABLE_NERS = booleanPreferencesKey("enable_ners")
+        val ENABLE_ACE_NERS = booleanPreferencesKey("enable_ace_ners")
+        val ENABLE_SERS = booleanPreferencesKey("enable_sers")
     }
 
     val settingsFlow: Flow<AppSettings> = context.hokmSettingsDataStore.data.map { prefs ->
@@ -88,7 +101,10 @@ class SettingsDataStore(private val context: Context) {
             hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
             trumpCutSoundEnabled = prefs[Keys.TRUMP_CUT_SOUND] ?: true,
             animationIntensity = prefs[Keys.ANIMATION_INTENSITY] ?: 1.0f,
-            reducedMotionEnabled = prefs[Keys.REDUCED_MOTION] ?: false
+            reducedMotionEnabled = prefs[Keys.REDUCED_MOTION] ?: false,
+            enableNers = prefs[Keys.ENABLE_NERS] ?: false,
+            enableAceNers = prefs[Keys.ENABLE_ACE_NERS] ?: false,
+            enableSers = prefs[Keys.ENABLE_SERS] ?: false
         )
     }
 
@@ -172,5 +188,17 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setReducedMotionEnabled(enabled: Boolean) {
         context.hokmSettingsDataStore.edit { it[Keys.REDUCED_MOTION] = enabled }
+    }
+
+    suspend fun setEnableNers(enabled: Boolean) {
+        context.hokmSettingsDataStore.edit { it[Keys.ENABLE_NERS] = enabled }
+    }
+
+    suspend fun setEnableAceNers(enabled: Boolean) {
+        context.hokmSettingsDataStore.edit { it[Keys.ENABLE_ACE_NERS] = enabled }
+    }
+
+    suspend fun setEnableSers(enabled: Boolean) {
+        context.hokmSettingsDataStore.edit { it[Keys.ENABLE_SERS] = enabled }
     }
 }

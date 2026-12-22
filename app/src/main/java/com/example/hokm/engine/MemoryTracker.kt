@@ -10,7 +10,8 @@ class MemoryTracker(
     val viewerHand: List<Card>,
     val completedTricks: List<TrickRecord>,
     val currentTrick: List<PlayedCard>,
-    val hokmSuit: Suit
+    val hokmSuit: Suit?,
+    val playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM
 ) {
     private val playedCards: Set<Card>
     private val knownCards: Set<Card>
@@ -58,12 +59,12 @@ class MemoryTracker(
         return Rank.entries
             .map { Card(suit, it) }
             .filter { it !in knownCards }
-            .sortedByDescending { it.rank.value }
+            .sortedByDescending { RuleEngine.cardStrength(it.rank, playMode) }
     }
 
     fun unseenCount(suit: Suit): Int = unseenCardsOfSuit(suit).size
 
-    fun remainingTrumpsOut(): Int = unseenCount(hokmSuit)
+    fun remainingTrumpsOut(): Int = if (playMode.isNoTrump || hokmSuit == null) 0 else unseenCount(hokmSuit)
 
     fun isVoid(seat: PlayerSeat, suit: Suit): Boolean {
         if (seat == viewerSeat) return viewerHand.none { it.suit == suit }
@@ -90,20 +91,23 @@ class MemoryTracker(
      * Returns true if no unseen card of this suit is stronger than [card].
      */
     fun isBossInSuit(card: Card): Boolean {
-        return unseenCardsOfSuit(card.suit).none { it.rank.value > card.rank.value }
+        val myStr = RuleEngine.cardStrength(card.rank, playMode)
+        return unseenCardsOfSuit(card.suit).none { RuleEngine.cardStrength(it.rank, playMode) > myStr }
     }
 
     /**
      * Number of unseen cards of the same suit strictly higher than [card].
      */
     fun higherUnseenCount(card: Card): Int {
-        return unseenCardsOfSuit(card.suit).count { it.rank.value > card.rank.value }
+        val myStr = RuleEngine.cardStrength(card.rank, playMode)
+        return unseenCardsOfSuit(card.suit).count { RuleEngine.cardStrength(it.rank, playMode) > myStr }
     }
 
     /**
      * Returns true if all opponents are definitely out of trumps or none remain unseen.
      */
     fun opponentsOutOfTrumps(): Boolean {
+        if (playMode.isNoTrump || hokmSuit == null) return true
         if (remainingTrumpsOut() == 0) return true
         return areBothOpponentsVoid(hokmSuit)
     }

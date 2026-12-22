@@ -5,6 +5,7 @@ import com.example.hokm.engine.Difficulty
 import com.example.hokm.engine.GamePhase
 import com.example.hokm.engine.GameState
 import com.example.hokm.engine.HandResult
+import com.example.hokm.engine.HokmPlayMode
 import com.example.hokm.engine.PlayedCard
 import com.example.hokm.engine.PlayerSeat
 import com.example.hokm.engine.ReactionType
@@ -86,9 +87,9 @@ enum class BtRoomMode(
         remoteSeats = listOf(PlayerSeat.EAST)
     ),
     FOUR_PLAYER_REAL(
-        persianName = "بازی چهار نفره واقعی",
-        englishBadge = "4 PLAYERS BLUETOOTH",
-        subtitle = "چهار گوشی اندرویدی واقعی بدون هوش مصنوعی (۱ و ۳ در برابر ۲ و ۴)",
+        persianName = "بازی چندنفره",
+        englishBadge = "2 TO 4 PLAYERS",
+        subtitle = "۲، ۳ یا ۴ گوشی واقعی؛ جایگاه‌های خالی به‌صورت خودکار با هوش مصنوعی پر می‌شوند",
         capacity = 4,
         remoteSeats = listOf(PlayerSeat.WEST, PlayerSeat.NORTH, PlayerSeat.EAST)
     );
@@ -226,15 +227,25 @@ data class BtRoomState(
     val players: List<BtRoomPlayer>,
     val roomId: String = "",
     val targetMatchPoints: Int = DEFAULT_HAND_COUNT,
-    val isMatchStarted: Boolean = false
+    val isMatchStarted: Boolean = false,
+    val enabledSpecialModes: Set<HokmPlayMode> = emptySet()
 ) {
     val capacity: Int get() = roomMode.capacity
 
     val connectedHumanCount: Int
         get() = players.count { !it.isAi && it.connected }
 
+    val humanSeatCount: Int
+        get() = connectedHumanCount
+
+    val aiFillCount: Int
+        get() = when (roomMode) {
+            BtRoomMode.TWO_PLAYER_AI -> 2
+            BtRoomMode.FOUR_PLAYER_REAL -> (capacity - connectedHumanCount).coerceAtLeast(0)
+        }
+
     val canStartMatch: Boolean
-        get() = connectedHumanCount >= capacity
+        get() = connectedHumanCount >= 2
 
     fun toPayload(): Map<String, String> {
         val map = mutableMapOf<String, String>()
@@ -246,6 +257,9 @@ data class BtRoomState(
         map["capacity"] = capacity.toString()
         map["targetHands"] = targetMatchPoints.toString()
         map["matchStarted"] = isMatchStarted.toString()
+        map["specialModes"] = enabledSpecialModes
+            .filter { it.isNoTrump }
+            .joinToString(",") { it.name }
         map["players"] = players.joinToString(";") { p ->
             val safeName = p.name.replace(";", " ").replace(",", " ")
             val safePlayerId = p.playerId.replace(";", "").replace(",", "")
@@ -279,6 +293,13 @@ data class BtRoomState(
                     ?.takeIf { it in VALID_HAND_COUNTS }
                     ?: DEFAULT_HAND_COUNT
                 val matchStarted = map["matchStarted"]?.toBoolean() ?: false
+                val specialModes = map["specialModes"].orEmpty()
+                    .split(',')
+                    .mapNotNull { raw ->
+                        raw.trim().takeIf { it.isNotEmpty() }?.let { HokmPlayMode.fromName(it) }
+                    }
+                    .filter { it.isNoTrump }
+                    .toSet()
                 val rawPlayers = map["players"].orEmpty()
                 val players = if (rawPlayers.isBlank()) emptyList() else rawPlayers.split(';').mapNotNull { entry ->
                     val cols = entry.split(',')
@@ -303,7 +324,8 @@ data class BtRoomState(
                     players = players,
                     roomId = roomId,
                     targetMatchPoints = targetHands,
-                    isMatchStarted = matchStarted
+                    isMatchStarted = matchStarted,
+                    enabledSpecialModes = specialModes
                 )
             }.getOrNull()
         }
@@ -504,7 +526,10 @@ data class ProjectedGameSnapshot(
     val hakemEventId: String? = null,
     val aiReplacedSeats: Set<PlayerSeat> = emptySet(),
     val disconnectedNotice: String? = null,
-    val disconnectedCountdownSec: Int = 0
+    val disconnectedCountdownSec: Int = 0,
+    val playMode: HokmPlayMode = HokmPlayMode.NORMAL_HOKM,
+    val enabledSpecialModes: Set<HokmPlayMode> = emptySet(),
+    val staticAiSeats: Set<PlayerSeat> = emptySet()
 ) {
     fun toPayload(): Map<String, String> {
         val map = mutableMapOf<String, String>()
@@ -519,6 +544,10 @@ data class ProjectedGameSnapshot(
         map["handNo"] = handNumber.toString()
         map["hakem"] = hakemSeat.name
         map["hokm"] = hokmSuit?.name ?: ""
+        map["playMode"] = playMode.name
+        map["specialModes"] = enabledSpecialModes
+            .filter { it.isNoTrump }
+            .joinToString(",") { it.name }
         map["turn"] = currentTurn.name
         map["trick"] = currentTrick.joinToString(",") { "${it.seat.name}:${it.card.id}" }
         map["lastTrick"] = lastCompletedTrick?.let { tr ->
@@ -533,8 +562,8 @@ data class ProjectedGameSnapshot(
         map["lastHand"] = lastHandResult?.let { h ->
             listOf(
                 h.handNumber, h.winnerTeam.name, h.tricksTeamA, h.tricksTeamB,
-                h.pointsAwarded, h.isKot, h.isHakemKot, h.hokmSuit.name,
-                h.previousHakem.name, h.nextHakem.name
+                h.pointsAwarded, h.isKot, h.isHakemKot, h.hokmSuit?.name ?: "",
+                h.previousHakem.name, h.nextHakem.name, h.playMode.name
             ).joinToString(",")
         } ?: ""
         map["diff"] = difficulty.name
@@ -560,6 +589,9 @@ data class ProjectedGameSnapshot(
         if (aiReplacedSeats.isNotEmpty()) {
             map["aiSeats"] = aiReplacedSeats.joinToString(",") { it.name }
         }
+        if (staticAiSeats.isNotEmpty()) {
+            map["staticAiSeats"] = staticAiSeats.joinToString(",") { it.name }
+        }
         disconnectedNotice?.takeIf { it.isNotBlank() }?.let { map["discNotice"] = it }
         if (disconnectedCountdownSec > 0) map["discSec"] = disconnectedCountdownSec.toString()
         return map
@@ -578,7 +610,8 @@ data class ProjectedGameSnapshot(
             hakemEventId: String? = null,
             aiReplacedSeats: Set<PlayerSeat> = emptySet(),
             disconnectedNotice: String? = null,
-            disconnectedCountdownSec: Int = 0
+            disconnectedCountdownSec: Int = 0,
+            staticAiSeats: Set<PlayerSeat> = emptySet()
         ): ProjectedGameSnapshot {
             return ProjectedGameSnapshot(
                 viewerSeat = recipientSeat,
@@ -612,7 +645,10 @@ data class ProjectedGameSnapshot(
                 hakemEventId = hakemEventId,
                 aiReplacedSeats = aiReplacedSeats,
                 disconnectedNotice = disconnectedNotice,
-                disconnectedCountdownSec = disconnectedCountdownSec
+                disconnectedCountdownSec = disconnectedCountdownSec,
+                playMode = state.playMode,
+                enabledSpecialModes = state.enabledSpecialModes,
+                staticAiSeats = staticAiSeats
             )
         }
 
@@ -641,13 +677,23 @@ data class ProjectedGameSnapshot(
                 val lastHandRaw = map["lastHand"].orEmpty()
                 val lastHand = if (lastHandRaw.isEmpty()) null else {
                     val h = lastHandRaw.split(',')
+                    val suitParsed = h[7].takeIf { it.isNotEmpty() }?.let { Suit.valueOf(it) }
+                    val modeParsed = HokmPlayMode.fromName(h.getOrNull(10))
                     HandResult(
                         h[0].toInt(), Team.valueOf(h[1]), h[2].toInt(), h[3].toInt(),
-                        h[4].toInt(), h[5].toBoolean(), h[6].toBoolean(), Suit.valueOf(h[7]),
-                        PlayerSeat.valueOf(h[8]), PlayerSeat.valueOf(h[9])
+                        h[4].toInt(), h[5].toBoolean(), h[6].toBoolean(), suitParsed,
+                        PlayerSeat.valueOf(h[8]), PlayerSeat.valueOf(h[9]), modeParsed
                     )
                 }
                 val hokmRaw = map["hokm"].orEmpty()
+                val playMode = HokmPlayMode.fromName(map["playMode"])
+                val specialModes = map["specialModes"].orEmpty()
+                    .split(',')
+                    .mapNotNull { raw ->
+                        raw.trim().takeIf { it.isNotEmpty() }?.let { HokmPlayMode.fromName(it) }
+                    }
+                    .filter { it.isNoTrump }
+                    .toSet()
                 val lastWinRaw = map["lastWin"].orEmpty()
                 val roomMode = runCatching {
                     BtRoomMode.valueOf(map["roomMode"] ?: BtRoomMode.TWO_PLAYER_AI.name)
@@ -704,7 +750,13 @@ data class ProjectedGameSnapshot(
                         .mapNotNull { runCatching { PlayerSeat.valueOf(it) }.getOrNull() }
                         .toSet(),
                     disconnectedNotice = map["discNotice"]?.takeIf { it.isNotBlank() },
-                    disconnectedCountdownSec = map["discSec"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                    disconnectedCountdownSec = map["discSec"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                    playMode = playMode,
+                    enabledSpecialModes = specialModes,
+                    staticAiSeats = map["staticAiSeats"].orEmpty()
+                        .split(',')
+                        .mapNotNull { runCatching { PlayerSeat.valueOf(it) }.getOrNull() }
+                        .toSet()
                 )
             }.getOrNull()
         }
@@ -760,6 +812,20 @@ object HostMoveValidator {
         return state.phase == GamePhase.CHOOSING_HOKM &&
             state.hakemSeat == guestSeat &&
             state.currentTurn == guestSeat
+    }
+
+    fun validateGuestPlayMode(
+        state: GameState,
+        guestSeat: PlayerSeat,
+        mode: HokmPlayMode,
+        suit: Suit?
+    ): Boolean {
+        if (!validateGuestHokmChoice(state, guestSeat)) return false
+        return if (mode.isNoTrump) {
+            mode in state.enabledSpecialModes
+        } else {
+            suit != null
+        }
     }
 
     fun validateGuestCardPlay(state: GameState, guestSeat: PlayerSeat, card: Card): Boolean {
