@@ -756,11 +756,6 @@ fun BluetoothLobbyScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-
-                        LeaveRoomButton(
-                            onClick = onRequestLeaveRoom,
-                            testTag = "bt_host_leave_room_button"
-                        )
                     }
                 }
             }
@@ -796,10 +791,6 @@ fun BluetoothLobbyScreen(
                                     modifier = Modifier.fillMaxWidth().padding(12.dp)
                                 )
                             }
-                            LeaveRoomButton(
-                                onClick = onRequestLeaveRoom,
-                                testTag = "bt_guest_leave_room_button"
-                            )
                         } else {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -882,8 +873,9 @@ fun BluetoothLobbyScreen(
                                 }
                             } else {
                                 discoveredRooms.forEach { room ->
-                                    val canJoin = room.canJoin
+                                    val canTap = room.canJoin || room.canReconnect
                                     val statusColor = when {
+                                        room.canReconnect -> GoldHighlight
                                         room.isMatchStarted -> DangerRed
                                         room.isFull -> Color(0xFFFFB74D)
                                         else -> SuccessEmerald
@@ -895,10 +887,10 @@ fun BluetoothLobbyScreen(
                                         shape = RoundedCornerShape(14.dp),
                                         color = DeepEmerald,
                                         border = BorderStroke(
-                                            width = if (canJoin) 1.2.dp else 0.8.dp,
-                                            color = if (canJoin) RoyalGold.copy(alpha = 0.55f) else IvoryTextMuted.copy(alpha = 0.25f)
+                                            width = if (canTap) 1.2.dp else 0.8.dp,
+                                            color = if (canTap) RoyalGold.copy(alpha = 0.55f) else IvoryTextMuted.copy(alpha = 0.25f)
                                         ),
-                                        enabled = canJoin,
+                                        enabled = canTap,
                                         onClick = { runWithBtChecks { onConnectRoom(room) } }
                                     ) {
                                         Row(
@@ -910,14 +902,14 @@ fun BluetoothLobbyScreen(
                                                 Icon(
                                                     imageVector = Icons.Rounded.MeetingRoom,
                                                     contentDescription = null,
-                                                    tint = if (canJoin) GoldHighlight else IvoryTextMuted
+                                                    tint = if (canTap) GoldHighlight else IvoryTextMuted
                                                 )
                                                 Spacer(modifier = Modifier.width(10.dp))
                                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                     Text(
                                                         text = room.roomName,
                                                         style = MaterialTheme.typography.titleSmall,
-                                                        color = if (canJoin) IvoryText else IvoryTextMuted,
+                                                        color = if (canTap) IvoryText else IvoryTextMuted,
                                                         fontWeight = FontWeight.Bold
                                                     )
                                                     Text(
@@ -934,9 +926,13 @@ fun BluetoothLobbyScreen(
                                                 }
                                             }
                                             Text(
-                                                text = if (canJoin) "پیوستن" else "بسته",
+                                                text = when {
+                                                    room.canReconnect -> "بازگشت"
+                                                    room.canJoin -> "پیوستن"
+                                                    else -> "بسته"
+                                                },
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = if (canJoin) GoldHighlight else IvoryTextMuted,
+                                                color = if (canTap) GoldHighlight else IvoryTextMuted,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
@@ -1043,7 +1039,7 @@ fun LeaveRoomConfirmDialog(
         textContentColor = IvoryText,
         title = {
             Text(
-                text = "خروج از اتاق",
+                text = "خروج از اتاق؟",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = GoldHighlight
@@ -1051,7 +1047,7 @@ fun LeaveRoomConfirmDialog(
         },
         text = {
             Text(
-                text = "آیا مطمئن هستید که می‌خواهید از اتاق خارج شوید؟",
+                text = "آیا مطمئن هستید که می‌خواهید از اتاق بازی خارج شوید؟",
                 style = MaterialTheme.typography.bodyMedium,
                 color = IvoryText
             )

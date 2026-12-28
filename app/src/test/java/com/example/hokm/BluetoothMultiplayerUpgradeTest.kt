@@ -293,7 +293,9 @@ class BluetoothMultiplayerUpgradeTest {
                 LeaveRoomConfirmDialog(onDismiss = {}, onConfirm = {})
             }
         }
-        composeRule.onNodeWithText("آیا مطمئن هستید که می‌خواهید از اتاق خارج شوید؟").assertIsDisplayed()
+        composeRule.onNodeWithText("خروج از اتاق؟").assertIsDisplayed()
+        composeRule.onNodeWithText("آیا مطمئن هستید که می‌خواهید از اتاق بازی خارج شوید؟").assertIsDisplayed()
+        composeRule.onNodeWithText("انصراف").assertIsDisplayed()
         composeRule.onNodeWithTag("bt_leave_cancel_button").assertIsDisplayed()
         composeRule.onNodeWithTag("bt_leave_confirm_button").assertIsDisplayed()
     }

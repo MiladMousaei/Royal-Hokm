@@ -22,6 +22,7 @@ import android.content.IntentFilter
 import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
@@ -54,6 +56,19 @@ data class DiscoveredDeviceItem(
 sealed interface BtClientEvent {
     data class Connected(val clientId: String, val deviceName: String, val isReconnect: Boolean) : BtClientEvent
     data class Disconnected(val clientId: String, val deviceName: String, val reason: String) : BtClientEvent
+}
+
+enum class PairingStrategy {
+    CONNECT_DIRECT,
+    REQUEST_BOND,
+    AWAIT_EXISTING_BOND
+}
+
+enum class BondOutcome {
+    BONDED,
+    REJECTED_OR_FAILED,
+    TIMEOUT,
+    START_FAILED
 }
 
 /**
@@ -87,6 +102,13 @@ class BluetoothClassicManager(
         const val DISCOVERABLE_DURATION_SEC = 300
         private const val CLASSIC_DISCOVERY_TIMEOUT_MS = 12_500L
         private const val PROBE_SOCKET_TIMEOUT_MS = 3_500L
+        const val BOND_TIMEOUT_MS = 35_000L
+
+        internal fun decidePairingStrategy(bondState: Int): PairingStrategy = when (bondState) {
+            BluetoothDevice.BOND_BONDED -> PairingStrategy.CONNECT_DIRECT
+            BluetoothDevice.BOND_BONDING -> PairingStrategy.AWAIT_EXISTING_BOND
+            else -> PairingStrategy.REQUEST_BOND
+        }
     }
 
     private data class ClientSession(
@@ -184,8 +206,11 @@ class BluetoothClassicManager(
     private val sdpRequestedAddresses = ConcurrentHashMap.newKeySet<String>()
     private val isConnectingGuard = AtomicBoolean(false)
     private val discoveryFinishedFlag = AtomicBoolean(false)
+    private val sawBondingState = AtomicBoolean(false)
     @Volatile
     private var pendingConnectAddress: String? = null
+    @Volatile
+    private var pendingBondDeferred: CompletableDeferred<BondOutcome>? = null
 
     private var receiverRegistered = false
     private var stateReceiverRegistered = false
@@ -354,20 +379,16 @@ class BluetoothClassicManager(
                     try {
                         @SuppressLint("MissingPermission")
                         val addr = device.address ?: return
-                        val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
-                        Log.d(TAG, "ACTION_BOND_STATE_CHANGED addr=$addr bondState=$bondState")
-                        if (isConnectingGuard.get() && addr == pendingConnectAddress) {
-                            when (bondState) {
-                                BluetoothDevice.BOND_BONDING -> {
-                                    _status.value = BtConnectionStatus.WAITING_CONFIRMATION
-                                    _statusDetail.value = "در انتظار تأیید جفت‌سازی در سیستم‌عامل اندروید..."
-                                }
-                                BluetoothDevice.BOND_BONDED -> {
-                                    _status.value = BtConnectionStatus.CONNECTING
-                                    _statusDetail.value = "جفت‌سازی انجام شد — در حال اتصال به میزبان..."
-                                }
-                            }
-                        }
+                        val prevState = intent.getIntExtra(
+                            BluetoothDevice.EXTRA_PREVIOUS_BOND_STATE,
+                            BluetoothDevice.ERROR
+                        )
+                        val bondState = intent.getIntExtra(
+                            BluetoothDevice.EXTRA_BOND_STATE,
+                            BluetoothDevice.ERROR
+                        )
+                        Log.d(TAG, "ACTION_BOND_STATE_CHANGED addr=$addr prev=$prevState new=$bondState")
+                        handleBondStateChanged(addr, prevState, bondState)
                     } catch (_: Throwable) {
                         // Non-fatal
                     }
@@ -1499,12 +1520,47 @@ class BluetoothClassicManager(
      * (or matches a room being reconnected to).
      */
     fun connectToRoom(room: RoomInfoSnapshot, allowReconnectRoomId: String? = null): Boolean {
-        val isReconnectTarget = !allowReconnectRoomId.isNullOrBlank() && allowReconnectRoomId == room.roomId
+        val isReconnectTarget = (!allowReconnectRoomId.isNullOrBlank() && allowReconnectRoomId == room.roomId) ||
+            room.hasReconnectableSeat
         if (!room.canJoin && !isReconnectTarget) {
             _statusDetail.value = if (room.isMatchStarted) "این بازی قبلاً شروع شده است" else "ظرفیت این اتاق تکمیل است"
             return false
         }
         return connectToDevice(room.deviceAddress, room.roomName)
+    }
+
+    internal fun handleBondStateChanged(address: String, previousState: Int, newState: Int) {
+        val expected = pendingConnectAddress
+        if (expected == null || address != expected) return
+        when (newState) {
+            BluetoothDevice.BOND_BONDING -> {
+                sawBondingState.set(true)
+                _status.value = BtConnectionStatus.WAITING_CONFIRMATION
+                _statusDetail.value = "در انتظار تأیید جفت‌سازی در سیستم‌عامل اندروید..."
+            }
+            BluetoothDevice.BOND_BONDED -> {
+                sawBondingState.set(false)
+                _status.value = BtConnectionStatus.CONNECTING
+                _statusDetail.value = "جفت‌سازی انجام شد — در حال اتصال به میزبان..."
+                pendingBondDeferred?.complete(BondOutcome.BONDED)
+            }
+            BluetoothDevice.BOND_NONE -> {
+                if (previousState == BluetoothDevice.BOND_BONDING || sawBondingState.get()) {
+                    sawBondingState.set(false)
+                    _status.value = BtConnectionStatus.DISCONNECTED
+                    _statusDetail.value = "جفت‌سازی بلوتوث رد یا لغو شد — برای تلاش مجدد روی «پیوستن» بزنید"
+                    pendingBondDeferred?.complete(BondOutcome.REJECTED_OR_FAILED)
+                }
+            }
+        }
+    }
+
+    internal fun beginBondAwaitForTest(address: String): CompletableDeferred<BondOutcome> {
+        pendingConnectAddress = address
+        sawBondingState.set(false)
+        val deferred = CompletableDeferred<BondOutcome>()
+        pendingBondDeferred = deferred
+        return deferred
     }
 
     /**
@@ -1552,21 +1608,97 @@ class BluetoothClassicManager(
         scope.launch {
             try {
                 cancelDiscoverySafely(bt)
+                delay(220L)
                 @SuppressLint("MissingPermission")
                 val device = bt.getRemoteDevice(address)
                 @SuppressLint("MissingPermission")
-                val bonded = device.bondState == BluetoothDevice.BOND_BONDED
-                if (!bonded) {
-                    Log.d(TAG, "Device $address not bonded yet — standard Android pairing may appear")
+                val initialBondState = device.bondState
+                val strategy = decidePairingStrategy(initialBondState)
+
+                if (strategy != PairingStrategy.CONNECT_DIRECT) {
+                    val bondDeferred = CompletableDeferred<BondOutcome>()
+                    pendingBondDeferred = bondDeferred
+                    sawBondingState.set(strategy == PairingStrategy.AWAIT_EXISTING_BOND)
+                    _status.value = BtConnectionStatus.WAITING_CONFIRMATION
+                    _statusDetail.value = if (strategy == PairingStrategy.AWAIT_EXISTING_BOND) {
+                        "در انتظار تکمیل جفت‌سازی در سیستم‌عامل اندروید..."
+                    } else {
+                        "در حال ارسال درخواست جفت‌سازی بلوتوث..."
+                    }
+
+                    if (strategy == PairingStrategy.REQUEST_BOND) {
+                        val started = try {
+                            @SuppressLint("MissingPermission")
+                            val ok = device.createBond()
+                            ok
+                        } catch (sec: SecurityException) {
+                            reportSecurityException(sec)
+                            return@launch
+                        } catch (err: Throwable) {
+                            Log.w(TAG, "createBond failed: ${err.javaClass.simpleName}: ${err.message}")
+                            if (BluetoothPermissionHelper.isPermissionSecurityError(err)) {
+                                reportSecurityException(err)
+                                return@launch
+                            }
+                            false
+                        }
+                        if (!started) {
+                            @SuppressLint("MissingPermission")
+                            val postState = device.bondState
+                            if (postState == BluetoothDevice.BOND_BONDED) {
+                                bondDeferred.complete(BondOutcome.BONDED)
+                            } else if (postState == BluetoothDevice.BOND_BONDING) {
+                                sawBondingState.set(true)
+                            } else {
+                                _status.value = BtConnectionStatus.DISCONNECTED
+                                _statusDetail.value = "شروع درخواست جفت‌سازی انجام نشد — می‌توانید دوباره تلاش کنید"
+                                return@launch
+                            }
+                        } else {
+                            sawBondingState.set(true)
+                            @SuppressLint("MissingPermission")
+                            if (device.bondState == BluetoothDevice.BOND_BONDED) {
+                                bondDeferred.complete(BondOutcome.BONDED)
+                            }
+                        }
+                    }
+
+                    val outcome = withTimeoutOrNull(BOND_TIMEOUT_MS) { bondDeferred.await() }
+                        ?: BondOutcome.TIMEOUT
+                    pendingBondDeferred = null
+                    sawBondingState.set(false)
+
+                    when (outcome) {
+                        BondOutcome.BONDED -> {
+                            Log.d(TAG, "Pairing confirmed for $address — proceeding to RFCOMM connect")
+                            _status.value = BtConnectionStatus.CONNECTING
+                            _statusDetail.value = "جفت‌سازی انجام شد — در حال اتصال به میزبان..."
+                            delay(300L)
+                        }
+                        BondOutcome.REJECTED_OR_FAILED -> {
+                            _status.value = BtConnectionStatus.DISCONNECTED
+                            _statusDetail.value = "جفت‌سازی بلوتوث رد یا لغو شد — برای تلاش مجدد روی «پیوستن» بزنید"
+                            return@launch
+                        }
+                        BondOutcome.TIMEOUT -> {
+                            _status.value = BtConnectionStatus.DISCONNECTED
+                            _statusDetail.value = "مهلت تأیید جفت‌سازی به پایان رسید — می‌توانید دوباره تلاش کنید"
+                            return@launch
+                        }
+                        BondOutcome.START_FAILED -> {
+                            _status.value = BtConnectionStatus.DISCONNECTED
+                            _statusDetail.value = "شروع درخواست جفت‌سازی انجام نشد — می‌توانید دوباره تلاش کنید"
+                            return@launch
+                        }
+                    }
                 }
 
-                // Attempt 1: Insecure dedicated game/probe socket first if unpaired (avoids blocked pairing on some OEMs),
-                // or secure primary SERVICE_UUID first if already bonded.
-                val attempts: List<Pair<UUID, Boolean>> = if (bonded) {
-                    listOf(SERVICE_UUID to true, INFO_PROBE_UUID to false)
-                } else {
-                    listOf(INFO_PROBE_UUID to false, SERVICE_UUID to true)
-                }
+                // After bond is confirmed (or already bonded), try secure gameplay RFCOMM first,
+                // then insecure fallback socket if the OEM stack rejects secure UUID SDP.
+                val attempts: List<Pair<UUID, Boolean>> = listOf(
+                    SERVICE_UUID to true,
+                    INFO_PROBE_UUID to false
+                )
 
                 var connectedSocket: BluetoothSocket? = null
                 var lastErr: Throwable? = null
@@ -1578,10 +1710,6 @@ class BluetoothClassicManager(
                             device.createRfcommSocketToServiceRecord(uuid)
                         } else {
                             device.createInsecureRfcommSocketToServiceRecord(uuid)
-                        }
-                        if (isSecure && !bonded) {
-                            _status.value = BtConnectionStatus.WAITING_CONFIRMATION
-                            _statusDetail.value = "در انتظار تأیید اتصال و جفت‌سازی اندروید..."
                         }
                         @SuppressLint("MissingPermission")
                         candidateSocket.connect()
@@ -1612,6 +1740,9 @@ class BluetoothClassicManager(
                     }
                 }
             } finally {
+                pendingBondDeferred?.cancel()
+                pendingBondDeferred = null
+                sawBondingState.set(false)
                 pendingConnectAddress = null
                 isConnectingGuard.set(false)
             }
@@ -1934,13 +2065,15 @@ class BluetoothClassicManager(
         roomId: String,
         playerId: String,
         isHostClosing: Boolean,
-        reason: String = ""
+        reason: String = "",
+        permanent: Boolean = true
     ) {
         val type = if (isHostClosing) BtMessageType.ROOM_CLOSED else BtMessageType.LEAVE_ROOM
         val payload = mapOf(
             "roomId" to roomId,
             "playerId" to playerId,
-            "reason" to reason
+            "reason" to reason,
+            "permanent" to permanent.toString()
         )
         scope.launch {
             runCatching {
@@ -1990,6 +2123,9 @@ class BluetoothClassicManager(
         stopBleAdvertising()
         stopBleScan()
         isConnectingGuard.set(false)
+        pendingBondDeferred?.cancel()
+        pendingBondDeferred = null
+        sawBondingState.set(false)
         pendingConnectAddress = null
         _discoverableRejected.value = false
         closeSocketsOnly()

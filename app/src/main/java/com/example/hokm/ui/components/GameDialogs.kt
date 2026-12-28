@@ -34,6 +34,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EmojiEvents
@@ -264,7 +265,9 @@ fun InGamePauseDialog(
     onResume: () -> Unit,
     onNewGame: () -> Unit,
     onSettings: () -> Unit,
-    onMainMenu: () -> Unit
+    onMainMenu: () -> Unit,
+    isBluetoothMatch: Boolean = false,
+    onLeaveRoom: () -> Unit = {}
 ) {
     LuxuryDialogFrame(title = "توقف بازی", onDismiss = onResume) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -284,18 +287,20 @@ fun InGamePauseDialog(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("ادامه بازی", style = MaterialTheme.typography.labelLarge)
             }
-            OutlinedButton(
-                onClick = onNewGame,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("pause_new_game_button"),
-                border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.6f)),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = GoldHighlight)
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("بازی جدید", color = IvoryText, style = MaterialTheme.typography.labelLarge)
+            if (!isBluetoothMatch) {
+                OutlinedButton(
+                    onClick = onNewGame,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("pause_new_game_button"),
+                    border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = GoldHighlight)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("بازی جدید", color = IvoryText, style = MaterialTheme.typography.labelLarge)
+                }
             }
             OutlinedButton(
                 onClick = onSettings,
@@ -309,6 +314,21 @@ fun InGamePauseDialog(
                 Icon(Icons.Rounded.Settings, contentDescription = null, tint = IvoryTextMuted)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text("تنظیمات", color = IvoryText, style = MaterialTheme.typography.labelLarge)
+            }
+            if (isBluetoothMatch) {
+                OutlinedButton(
+                    onClick = onLeaveRoom,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("pause_leave_room_button"),
+                    border = BorderStroke(1.2.dp, DangerRed.copy(alpha = 0.8f)),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.ExitToApp, contentDescription = null, tint = DangerRed)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("خروج از اتاق", color = DangerRed, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelLarge)
+                }
             }
             OutlinedButton(
                 onClick = onMainMenu,

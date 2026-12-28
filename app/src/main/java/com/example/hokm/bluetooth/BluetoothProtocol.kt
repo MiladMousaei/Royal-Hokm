@@ -156,14 +156,18 @@ data class RoomInfoSnapshot(
     val targetMatchPoints: Int = BtRoomState.DEFAULT_HAND_COUNT,
     val roomMode: BtRoomMode = BtRoomMode.TWO_PLAYER_AI,
     val isMatchStarted: Boolean = false,
-    val isBonded: Boolean = false
+    val isBonded: Boolean = false,
+    val hasReconnectableSeat: Boolean = false
 ) {
     val isFull: Boolean get() = playerCount >= capacity
 
     val canJoin: Boolean get() = !isFull && !isMatchStarted
 
+    val canReconnect: Boolean get() = isMatchStarted && hasReconnectableSeat
+
     val statusPersian: String
         get() = when {
+            isMatchStarted && hasReconnectableSeat -> "در حال بازی (قابل بازگشت)"
             isMatchStarted -> "در حال بازی"
             isFull -> "تکمیل"
             else -> "در انتظار بازیکن"
@@ -177,7 +181,8 @@ data class RoomInfoSnapshot(
         "capacity" to capacity.toString(),
         "targetHands" to targetMatchPoints.toString(),
         "roomMode" to roomMode.name,
-        "matchStarted" to isMatchStarted.toString()
+        "matchStarted" to isMatchStarted.toString(),
+        "hasReconnectable" to hasReconnectableSeat.toString()
     )
 
     companion object {
@@ -209,7 +214,8 @@ data class RoomInfoSnapshot(
                     targetMatchPoints = hands,
                     roomMode = mode,
                     isMatchStarted = map["matchStarted"]?.toBoolean() ?: false,
-                    isBonded = isBonded
+                    isBonded = isBonded,
+                    hasReconnectableSeat = map["hasReconnectable"]?.toBoolean() ?: false
                 )
             }.getOrNull()
         }

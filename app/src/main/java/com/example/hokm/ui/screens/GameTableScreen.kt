@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,6 +55,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -230,9 +232,11 @@ fun GameTableScreen(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = if (isNarrow) 70.dp else 78.dp)
+                    .testTag("seat_area_${partnerSeat.name.lowercase()}")
             )
 
-            // --- RIGHT SEAT (Next in counter-clockwise turn) ---
+            // --- RIGHT SEAT (Player to viewer's right / next Hakem & turn in Iranian Hokm) ---
+            // Use physical AbsoluteAlignment so global RTL layout never swaps East (right) and West (left).
             SideSeatArea(
                 state = state,
                 seat = rightSeat,
@@ -243,11 +247,12 @@ fun GameTableScreen(
                 overrideBitmap = remoteBitmapFor(rightSeat),
                 turnTimer = if (uiState.turnTimer.activeSeat == rightSeat) uiState.turnTimer else null,
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 6.dp, bottom = 74.dp)
+                    .align(AbsoluteAlignment.CenterRight)
+                    .absolutePadding(right = 6.dp, bottom = 74.dp)
+                    .testTag("seat_area_${rightSeat.name.lowercase()}")
             )
 
-            // --- LEFT SEAT ---
+            // --- LEFT SEAT (Player to viewer's left) ---
             SideSeatArea(
                 state = state,
                 seat = leftSeat,
@@ -258,8 +263,9 @@ fun GameTableScreen(
                 overrideBitmap = remoteBitmapFor(leftSeat),
                 turnTimer = if (uiState.turnTimer.activeSeat == leftSeat) uiState.turnTimer else null,
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 6.dp, bottom = 74.dp)
+                    .align(AbsoluteAlignment.CenterLeft)
+                    .absolutePadding(left = 6.dp, bottom = 74.dp)
+                    .testTag("seat_area_${leftSeat.name.lowercase()}")
             )
 
             // --- CENTER TRICK ARENA ---
@@ -313,8 +319,8 @@ fun GameTableScreen(
                         reaction = rx,
                         stickerSize = 52.dp,
                         modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 68.dp, bottom = 104.dp)
+                            .align(AbsoluteAlignment.CenterRight)
+                            .absolutePadding(right = 68.dp, bottom = 104.dp)
                             .zIndex(24f)
                     )
                 }
@@ -325,8 +331,8 @@ fun GameTableScreen(
                         reaction = rx,
                         stickerSize = 52.dp,
                         modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(start = 68.dp, bottom = 104.dp)
+                            .align(AbsoluteAlignment.CenterLeft)
+                            .absolutePadding(left = 68.dp, bottom = 104.dp)
                             .zIndex(24f)
                     )
                 }

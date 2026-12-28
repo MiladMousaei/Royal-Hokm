@@ -272,7 +272,7 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onPermissionDenied = viewModel::onBluetoothPermissionsDenied,
                 onRequestLeaveRoom = { viewModel.toggleLeaveRoomConfirm(true) },
                 onDismissLeaveRoom = { viewModel.toggleLeaveRoomConfirm(false) },
-                onConfirmLeaveRoom = { viewModel.leaveBluetoothSession(returnToLobby = true) },
+                onConfirmLeaveRoom = { viewModel.leaveBluetoothSession(returnToLobby = true, permanent = true) },
                 onBack = { viewModel.navigateBack() }
             )
         }
@@ -294,7 +294,7 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onStartNextHand = viewModel::onStartNextHand,
                 onPlayAgain = { viewModel.startNewGame() },
                 onBackToMenu = {
-                    if (uiState.isBluetoothMatch) viewModel.leaveBluetoothSession()
+                    if (uiState.isBluetoothMatch) viewModel.leaveBluetoothSession(returnToLobby = false, permanent = true)
                     else viewModel.navigateTo(AppScreen.MENU)
                 },
                 onRetryReconnect = viewModel::retryBluetoothReconnect,
@@ -305,7 +305,7 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
                 onToggleReactionPicker = viewModel::toggleReactionPicker,
                 onSelectReaction = viewModel::sendReaction,
                 onDismissLeaveRoom = { viewModel.toggleLeaveRoomConfirm(false) },
-                onConfirmLeaveRoom = { viewModel.leaveBluetoothSession(returnToLobby = true) }
+                onConfirmLeaveRoom = { viewModel.leaveBluetoothSession(returnToLobby = false, permanent = true) }
             )
         }
 
@@ -375,11 +375,15 @@ fun HokmRoyaleApp(viewModel: HokmViewModel) {
             onSettings = { viewModel.navigateTo(AppScreen.SETTINGS) },
             onMainMenu = {
                 if (uiState.isBluetoothMatch) {
-                    viewModel.toggleInGameMenu(false)
-                    viewModel.toggleLeaveRoomConfirm(true)
+                    viewModel.leaveBluetoothSession(returnToLobby = false, permanent = false)
                 } else {
                     viewModel.navigateTo(AppScreen.MENU)
                 }
+            },
+            isBluetoothMatch = uiState.isBluetoothMatch,
+            onLeaveRoom = {
+                viewModel.toggleInGameMenu(false)
+                viewModel.toggleLeaveRoomConfirm(true)
             }
         )
     }
