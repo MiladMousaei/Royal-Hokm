@@ -17,16 +17,16 @@ permissions:
 jobs:
   # ---------------------------------------------------------------------------
   # Path 1: Test Build (manual dispatch only)
-  # Runs unit/Compose tests and builds a DEBUG APK artifact for internal testing.
-  # Does NOT require any release keystore or GitHub Secrets.
-  # Never publishes a GitHub Release.
+  # Runs unit/Compose tests, builds a DEBUG APK (no release keystore/secrets),
+  # uploads it as an artifact, and replaces the "latest-test" GitHub Pre-Release
+  # so the newest test APK is always available in Releases.
   # ---------------------------------------------------------------------------
   test-build:
-    name: Test Build (Debug APK Artifact)
+    name: Test Build (Debug APK & Update Test Release)
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -103,15 +103,17 @@ jobs:
       - name: Prepare & Hash Debug APK
         id: debug_apk
         env:
-          BUILD_LABEL: ${{ github.event.inputs.build_label || 'test' }}
+          BUILD_LABEL: ${{ github.event.inputs.build_label || 'v2.0-test' }}
         run: |
           SAFE_LABEL="$(printf '%s' "$BUILD_LABEL" | tr -c 'A-Za-z0-9._-' '-')"
-          OUT_APK="HOKM-ROYALE-${SAFE_LABEL}-debug.apk"
+          OUT_APK="HOKM-ROYALE-latest-test-debug.apk"
           cp app/build/outputs/apk/debug/app-debug.apk "$OUT_APK"
           sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
           cat "${OUT_APK}.sha256"
           echo "file=$OUT_APK" >> "$GITHUB_OUTPUT"
           echo "sha_file=${OUT_APK}.sha256" >> "$GITHUB_OUTPUT"
+          echo "label=$SAFE_LABEL" >> "$GITHUB_OUTPUT"
+          echo "built_at=$(date -u '+%Y-%m-%d %H:%M:%S UTC')" >> "$GITHUB_OUTPUT"
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
@@ -121,6 +123,49 @@ jobs:
           path: |
             ${{ steps.debug_apk.outputs.file }}
             ${{ steps.debug_apk.outputs.sha_file }}
+
+      - name: Update Rolling Tag & Clear Old Test Release Assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_LABEL: ${{ steps.debug_apk.outputs.label }}
+        run: |
+          RELEASE_TAG="latest-test"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa "$RELEASE_TAG" -m "Rolling test build ${BUILD_LABEL} (${GITHUB_SHA::7})"
+          git push origin "refs/tags/${RELEASE_TAG}" --force
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            ASSETS="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')"
+            if [ -n "$ASSETS" ]; then
+              while IFS= read -r ASSET; do
+                [ -n "$ASSET" ] && gh release delete-asset "$RELEASE_TAG" "$ASSET" --yes
+              done <<< "$ASSETS"
+            fi
+          fi
+
+      - name: Publish / Replace Latest Test Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-test
+          name: "HOKM ROYALE Latest Test Build (${{ steps.debug_apk.outputs.label }})"
+          prerelease: true
+          make_latest: "false"
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.debug_apk.outputs.file }}
+            ${{ steps.debug_apk.outputs.sha_file }}
+          body: |
+            ## HOKM ROYALE – آخرین نسخه آزمایشی (${{ steps.debug_apk.outputs.label }})
+            **Developed by MLD TECH**
+
+            - این Release در هر بار اجرای دستی Workflow به‌صورت خودکار به‌روزرسانی شده و APK قبلی با آخرین نسخه جایگزین می‌شود.
+            - **توجه:** این فایل بدون امضای Release (بیلد آزمایشی Debug) ساخته شده و فقط برای تست داخلی است؛ به هیچ Secret یا Keystore ریلیز نیاز ندارد.
+            - **زمان ساخت:** `${{ steps.debug_apk.outputs.built_at }}`
+            - **کامیت:** `${{ github.sha }}`
+            - فایل `sha256` برای بررسی سلامت فایل APK ضمیمه شده است.
+
+            **انتساب تصویر تخت جمشید:** «20101229 Gates of the nations Persepolis Iran.jpg» اثر User:Ggia، از Wikimedia Commons، با مجوز [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/) (برش‌خورده و بهینه‌شده برای ابعاد کارت).
 
   # ---------------------------------------------------------------------------
   # Path 2: Production Release (v* tag push only)
